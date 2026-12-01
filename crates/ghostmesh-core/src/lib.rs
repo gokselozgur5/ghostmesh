@@ -8,7 +8,7 @@ pub mod sync;
 pub mod transfer;
 
 pub use announcement::PeerAnnouncement;
-pub use crdt::{HlcTimestamp, LwwEntry, LwwMap, OrSet};
+pub use crdt::{HlcTimestamp, LwwEntry, LwwMap, OrSet, PNCounter};
 pub use crypto::{CryptoError, KeyExchange, SessionCipher, SessionKey};
 pub use identity::{IdentityError, PeerId, PeerIdentity};
 pub use sync::{scan_directory, SyncError, SyncState};
