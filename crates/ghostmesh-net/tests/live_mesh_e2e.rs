@@ -877,3 +877,47 @@ fn test_peer_transfer_guard_drop_preserves_later_session() {
     assert_eq!(recv.completed_files.lock().unwrap()["g.bin"], data);
     assert!(recv.transfer_states.lock().unwrap().is_empty());
 }
+
+#[test]
+fn test_concurrent_shutdown_is_idempotent_and_drains_all_workers() {
+    let mut rng = rand_core::OsRng;
+    let recv = std::sync::Arc::new(
+        MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap(),
+    );
+    let peer = PeerIdentity::generate(&mut rng);
+    let _conns: Vec<_> = (0..3)
+        .map(|_| {
+            let s = TcpStream::connect(recv.local_addr()).unwrap();
+            client_handshake(s, &peer, &mut rand_core::OsRng).unwrap()
+        })
+        .collect();
+    for _ in 0..40 {
+        if recv.active_peers() == 3 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(recv.active_peers(), 3);
+
+    let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+    let handles: Vec<_> = (0..4)
+        .map(|_| {
+            let (n, b) = (
+                std::sync::Arc::clone(&recv),
+                std::sync::Arc::clone(&barrier),
+            );
+            std::thread::spawn(move || {
+                b.wait();
+                n.shutdown();
+                assert_eq!(n.active_peers(), 0);
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    recv.shutdown();
+    assert_eq!(recv.active_peers(), 0);
+    let probe = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    assert!(probe.ping_peer(recv.local_addr()).is_err());
+}
