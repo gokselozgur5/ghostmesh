@@ -597,6 +597,25 @@ impl MeshNode {
         bind_addr: &str,
         trusted_peers: Option<HashSet<PeerId>>,
     ) -> Result<Self, NodeError> {
+        Self::bind_inner(identity, bind_addr, trusted_peers, None)
+    }
+
+    /// Binds a node with an optional trust allowlist and a completion handler installed before accepting peers.
+    pub fn bind_with_completed_handler(
+        identity: PeerIdentity,
+        bind_addr: &str,
+        trusted_peers: Option<HashSet<PeerId>>,
+        handler: CompletedHandler,
+    ) -> Result<Self, NodeError> {
+        Self::bind_inner(identity, bind_addr, trusted_peers, Some(handler))
+    }
+
+    fn bind_inner(
+        identity: PeerIdentity,
+        bind_addr: &str,
+        trusted_peers: Option<HashSet<PeerId>>,
+        handler: Option<CompletedHandler>,
+    ) -> Result<Self, NodeError> {
         let listener = TcpListener::bind(bind_addr)?;
         listener.set_nonblocking(true)?;
         let local_addr = listener.local_addr()?;
@@ -609,7 +628,7 @@ impl MeshNode {
         let transfer_states = Arc::new(Mutex::new(HashMap::new()));
         let transfer_owners = Arc::new(Mutex::new(HashMap::new()));
         let completed = Arc::new(Mutex::new(CompletedStore::default()));
-        let completed_handler = Arc::new(Mutex::new(None));
+        let completed_handler = Arc::new(Mutex::new(handler));
         let peer_rtts = Arc::new(Mutex::new(HashMap::new()));
         let peer_rtt_order = Arc::new(Mutex::new(VecDeque::new()));
         let trusted_peers = Arc::new(Mutex::new(trusted_peers));
@@ -640,6 +659,11 @@ impl MeshNode {
         };
         *lock_recover(&node.listener_handle) = Some(node.start_accept_loop(listener));
         Ok(node)
+    }
+
+    /// Installs or clears the callback invoked before Ack when a file transfer finishes.
+    pub fn set_completed_handler(&self, handler: Option<CompletedHandler>) {
+        *lock_recover(&self.completed_handler) = handler;
     }
 
     pub fn set_trusted_peers(&self, trusted_peers: Option<HashSet<PeerId>>) {
