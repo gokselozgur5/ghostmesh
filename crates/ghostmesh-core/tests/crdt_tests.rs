@@ -342,3 +342,49 @@ fn pncounter_saturating_u64_max_bounds() {
     pos.merge(&neg);
     assert_eq!(pos.value(), 0);
 }
+
+#[test]
+fn lww_map_count_metrics_and_selective_compaction() {
+    let p1 = PeerId([1u8; 32]);
+    let mut map = LwwMap::new();
+    assert_eq!(
+        (map.entry_count(), map.live_count(), map.tombstone_count()),
+        (0, 0, 0)
+    );
+
+    map.set("live_old", "v1", HlcTimestamp::new(1000, 0, p1));
+    map.set("live_new", "v2", HlcTimestamp::new(3000, 0, p1));
+    map.set("dead_old", "v3", HlcTimestamp::new(1200, 0, p1));
+    map.delete("dead_old", HlcTimestamp::new(1500, 0, p1));
+    map.delete("dead_eq", HlcTimestamp::new(2000, 0, p1));
+    map.delete("dead_new", HlcTimestamp::new(2500, 0, p1));
+
+    assert_eq!(
+        (map.entry_count(), map.live_count(), map.tombstone_count()),
+        (5, 2, 3)
+    );
+
+    let cutoff = HlcTimestamp::new(2000, 0, p1);
+    assert_eq!(map.compact_tombstones_before(&cutoff), 1);
+    assert_eq!(map.compact_tombstones_before(&cutoff), 0);
+    assert_eq!(
+        (map.entry_count(), map.live_count(), map.tombstone_count()),
+        (4, 2, 2)
+    );
+
+    assert_eq!(map.get(&"live_old"), Some(&"v1"));
+    assert_eq!(map.get(&"live_new"), Some(&"v2"));
+    assert!(map.get_entry(&"dead_old").is_none());
+    assert!(map.get_entry(&"dead_eq").is_some_and(|e| e.value.is_none()));
+    assert!(map
+        .get_entry(&"dead_new")
+        .is_some_and(|e| e.value.is_none()));
+
+    let future = HlcTimestamp::new(4000, 0, p1);
+    assert_eq!(map.compact_tombstones_before(&future), 2);
+    assert_eq!(
+        (map.entry_count(), map.live_count(), map.tombstone_count()),
+        (2, 2, 0)
+    );
+    assert_eq!(map.compact_tombstones_before(&future), 0);
+}
