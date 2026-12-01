@@ -11,5 +11,5 @@ pub use announcement::PeerAnnouncement;
 pub use crdt::{HlcTimestamp, LwwEntry, LwwMap, OrSet};
 pub use crypto::{CryptoError, KeyExchange, SessionCipher, SessionKey};
 pub use identity::{IdentityError, PeerId, PeerIdentity};
-pub use sync::{scan_directory, SyncError};
+pub use sync::{scan_directory, SyncError, SyncState};
 pub use transfer::{ChunkInfo, ChunkManifest, TransferError, TransferState, DEFAULT_CHUNK_SIZE};
