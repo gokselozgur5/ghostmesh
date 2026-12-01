@@ -1,6 +1,6 @@
 use super::manifest::{ChunkInfo, ChunkManifest, TransferError};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -134,6 +134,31 @@ impl<S: Read + Write + Seek> DiskTransferState<S> {
         Ok(())
     }
 
+    /// Streams written chunks in bounded memory and verifies `root_hash`.
+    pub fn finalize_and_verify(&mut self) -> Result<[u8; 32], TransferError> {
+        let missing = self.received_mask.iter().filter(|&&r| !r).count();
+        if missing > 0 {
+            return Err(TransferError::IncompleteTransfer(missing));
+        }
+        self.sink.flush()?;
+        let len = self.sink.seek(SeekFrom::End(0))?;
+        if len != self.manifest.total_size {
+            return Err(TransferError::Io(format!(
+                "sink size {len} != {}",
+                self.manifest.total_size
+            )));
+        }
+        self.sink.seek(SeekFrom::Start(0))?;
+        let mut root = blake3::Hasher::new();
+        for chunk in &self.manifest.chunks {
+            root.update(&hash_sink_chunk(&mut self.sink, chunk)?);
+        }
+        let digest = *root.finalize().as_bytes();
+        (digest == self.manifest.root_hash)
+            .then_some(digest)
+            .ok_or(TransferError::RootHashMismatch)
+    }
+
     pub fn sink(&self) -> &S {
         &self.sink
     }
@@ -167,4 +192,16 @@ fn verify_chunk_payload<'a>(
         return Err(TransferError::ChunkHashMismatch(index));
     }
     Ok(expected)
+}
+
+fn hash_sink_chunk<R: Read>(reader: &mut R, chunk: &ChunkInfo) -> Result<[u8; 32], TransferError> {
+    let mut hasher = blake3::Hasher::new();
+    let copied = io::copy(&mut reader.take(chunk.length as u64), &mut hasher)?;
+    if copied != chunk.length as u64 {
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
+    }
+    let hash = *hasher.finalize().as_bytes();
+    (hash == chunk.hash)
+        .then_some(hash)
+        .ok_or(TransferError::ChunkHashMismatch(chunk.index))
 }
