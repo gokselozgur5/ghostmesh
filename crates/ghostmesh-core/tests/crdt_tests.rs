@@ -296,3 +296,49 @@ fn pncounter_traits_and_canonical_deserialize() {
     assert_eq!(decoded, expected);
     assert_eq!(decoded.value(), -3);
 }
+
+#[test]
+fn pncounter_merge_commutativity_associativity_idempotency() {
+    let (p1, p2, p3) = (PeerId([1u8; 32]), PeerId([2u8; 32]), PeerId([3u8; 32]));
+    let (mut a, mut b, mut c) = (PNCounter::new(), PNCounter::new(), PNCounter::new());
+    a.increment(p1, 10);
+    b.increment(p1, 4);
+    b.decrement(p2, 6);
+    c.increment(p3, 3);
+    c.decrement(p1, 2);
+
+    let (mut ab, mut ba) = (a.clone(), b.clone());
+    ab.merge(&b);
+    ba.merge(&a);
+    assert_eq!(ab, ba);
+
+    let (mut lhs, mut bc, mut rhs) = (ab.clone(), b.clone(), a.clone());
+    lhs.merge(&c);
+    bc.merge(&c);
+    rhs.merge(&bc);
+    assert_eq!(lhs, rhs);
+    assert_eq!(lhs.value(), 5);
+
+    let mut idemp = lhs.clone();
+    idemp.merge(&lhs);
+    assert_eq!(idemp, lhs);
+}
+
+#[test]
+fn pncounter_saturating_u64_max_bounds() {
+    let (p1, p2) = (PeerId([1u8; 32]), PeerId([2u8; 32]));
+    let mut pos = PNCounter::new();
+    pos.increment(p1, u64::MAX);
+    pos.increment(p1, 1);
+    pos.increment(p2, u64::MAX);
+    assert_eq!(pos.value(), 2 * i128::from(u64::MAX));
+
+    let mut neg = PNCounter::new();
+    neg.decrement(p1, u64::MAX);
+    neg.decrement(p1, 5);
+    neg.decrement(p2, u64::MAX);
+    assert_eq!(neg.value(), -2 * i128::from(u64::MAX));
+
+    pos.merge(&neg);
+    assert_eq!(pos.value(), 0);
+}
