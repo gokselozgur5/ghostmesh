@@ -72,16 +72,25 @@ pub enum NodeMessage {
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
-struct PeerSlotGuard(Arc<AtomicUsize>);
+type WorkerEntry = (Option<TcpStream>, JoinHandle<()>);
 
-impl Drop for PeerSlotGuard {
+struct WorkerGuard {
+    id: u64,
+    slots: Arc<AtomicUsize>,
+    workers: Arc<Mutex<HashMap<u64, WorkerEntry>>>,
+}
+
+impl Drop for WorkerGuard {
     fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::SeqCst);
+        if let Ok(mut w) = self.workers.lock() {
+            w.remove(&self.id);
+        }
+        self.slots.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -194,6 +203,7 @@ pub struct MeshNode {
     trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
     active_peers: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
+    workers: Arc<Mutex<HashMap<u64, WorkerEntry>>>,
     listener_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -222,6 +232,7 @@ impl MeshNode {
         let trusted_peers = Arc::new(Mutex::new(trusted_peers));
         let active_peers = Arc::new(AtomicUsize::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
+        let workers = Arc::new(Mutex::new(HashMap::new()));
 
         let node = Self {
             identity,
@@ -236,6 +247,7 @@ impl MeshNode {
             trusted_peers,
             active_peers,
             shutdown,
+            workers,
             listener_handle: Mutex::new(None),
         };
         *node.listener_handle.lock().unwrap() = Some(node.start_accept_loop(listener));
@@ -252,8 +264,16 @@ impl MeshNode {
 
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        let handle = self.listener_handle.lock().unwrap().take();
-        if let Some(h) = handle {
+        if let Some(h) = self.listener_handle.lock().unwrap().take() {
+            let _ = h.join();
+        }
+        let entries: Vec<_> = self.workers.lock().unwrap().drain().collect();
+        for (_, (stream, _)) in &entries {
+            if let Some(s) = stream {
+                let _ = s.shutdown(Shutdown::Both);
+            }
+        }
+        for (_, (_, h)) in entries {
             let _ = h.join();
         }
     }
@@ -288,11 +308,16 @@ impl MeshNode {
         let trusted_peers = Arc::clone(&self.trusted_peers);
         let active_peers = Arc::clone(&self.active_peers);
         let shutdown = Arc::clone(&self.shutdown);
+        let workers = Arc::clone(&self.workers);
 
         std::thread::spawn(move || {
+            let mut next_id = 0u64;
             while !shutdown.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((stream, _)) => {
+                        if shutdown.load(Ordering::SeqCst) {
+                            break;
+                        }
                         if active_peers.load(Ordering::SeqCst) >= MAX_CONCURRENT_PEERS {
                             continue;
                         }
@@ -300,14 +325,22 @@ impl MeshNode {
                         let _ = stream.set_nonblocking(false);
                         let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
                         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-                        let guard = PeerSlotGuard(Arc::clone(&active_peers));
-                        Self::spawn_peer_worker(
+                        next_id += 1;
+                        let dup = stream.try_clone().ok();
+                        let guard = WorkerGuard {
+                            id: next_id,
+                            slots: Arc::clone(&active_peers),
+                            workers: Arc::clone(&workers),
+                        };
+                        let mut map = workers.lock().unwrap();
+                        let h = Self::spawn_peer_worker(
                             stream,
                             Arc::clone(&identity),
                             state.clone(),
                             Arc::clone(&trusted_peers),
                             guard,
                         );
+                        map.insert(next_id, (dup, h));
                     }
                     Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(15));
@@ -323,8 +356,8 @@ impl MeshNode {
         identity: Arc<PeerIdentity>,
         state: SessionState,
         trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
-        slot_guard: PeerSlotGuard,
-    ) {
+        slot_guard: WorkerGuard,
+    ) -> JoinHandle<()> {
         std::thread::spawn(move || {
             let _guard = slot_guard;
             if state.shutdown.load(Ordering::SeqCst) {
@@ -342,7 +375,7 @@ impl MeshNode {
                     let _ = Self::handle_peer_session(&mut enc, state);
                 }
             }
-        });
+        })
     }
 
     fn on_chunk(
