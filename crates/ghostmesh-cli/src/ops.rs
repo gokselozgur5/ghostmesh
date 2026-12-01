@@ -522,4 +522,39 @@ mod tests {
         assert!(verify_file(&mf, &src).unwrap_err().contains("verification"));
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn persist_out_file_creates_nested_dirs_and_rejects_traversal() {
+        let base = std::env::temp_dir().join(format!("ghostmesh_out_unit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let root = prepare_out_dir(&base.join("out")).unwrap();
+        let saved = persist_out_file(&root, "nested/sub/a.txt", b"v1").unwrap();
+        assert_eq!(fs::read(&saved).unwrap(), b"v1");
+        persist_out_file(&root, "nested/sub/a.txt", b"v2").unwrap();
+        assert_eq!(fs::read(&saved).unwrap(), b"v2");
+        for bad in [
+            "", ".", "..", "../x", "a/../b", "/abs", "a\\b", "a\0b", "d/",
+        ] {
+            assert!(persist_out_file(&root, bad, b"x").is_err(), "bad={bad:?}");
+        }
+        let file_out = base.join("not_dir.txt");
+        fs::write(&file_out, b"x").unwrap();
+        assert!(prepare_out_dir(&file_out).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let victim = base.join("victim.txt");
+            fs::write(&victim, b"keep").unwrap();
+            symlink(&victim, root.join("link.txt")).unwrap();
+            assert!(persist_out_file(&root, "link.txt", b"pwn").is_err());
+            let outside = base.join("outside_dir");
+            fs::create_dir_all(&outside).unwrap();
+            symlink(&outside, root.join("dir_link")).unwrap();
+            assert!(persist_out_file(&root, "dir_link/f.txt", b"pwn").is_err());
+            symlink(&outside, base.join("link_out")).unwrap();
+            assert!(prepare_out_dir(&base.join("link_out")).is_err());
+            assert_eq!(fs::read(&victim).unwrap(), b"keep");
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
 }
