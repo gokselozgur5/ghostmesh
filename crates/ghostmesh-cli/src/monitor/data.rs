@@ -117,7 +117,8 @@ impl MonitorState {
             );
         }
         let active_conns = node.active_peers();
-        let done = node.completed_files.lock().map_or(0, |f| f.len());
+        let completed = node.completed_snapshots();
+        let done = completed.len();
         let has_active_xfer = node.transfer_states.lock().is_ok_and(|x| !x.is_empty());
         let mk = |id, name, a, status, links| MonitorNode {
             id,
@@ -175,23 +176,18 @@ impl MonitorState {
                 });
             }
         }
-        if let Ok(comp) = node.completed_files.lock() {
-            let mut files: Vec<_> = comp.iter().collect();
-            files.sort_by(|a, b| a.0.cmp(b.0));
-            for (name, bytes) in files {
-                if s.transfers.iter().any(|t| &t.file_name == name) {
-                    continue;
-                }
-                let chunks = bytes.len().div_ceil(64 * 1024).max(1);
-                let hash_hex = blake3::hash(bytes).to_hex();
-                s.transfers.push(TransferProgress {
-                    file_name: name.clone(),
-                    total_chunks: chunks,
-                    completed_chunks: chunks,
-                    total_bytes: bytes.len() as u64,
-                    root_hash_prefix: hash_hex[..8].into(),
-                });
+        for meta in completed {
+            if s.transfers.iter().any(|t| t.file_name == meta.file_name) {
+                continue;
             }
+            let chunks = meta.chunk_count as usize;
+            s.transfers.push(TransferProgress {
+                file_name: meta.file_name,
+                total_chunks: chunks,
+                completed_chunks: chunks,
+                total_bytes: meta.total_bytes,
+                root_hash_prefix: blake3::Hash::from(meta.root_hash).to_hex()[..8].into(),
+            });
         }
         s.add_event(format!(
             "[LIVE] {short} @ {addr} | up {uptime_secs}s | crdt:{crdt} | orset:{} | active:{active_conns} | rtts:{} | files:{done}",
