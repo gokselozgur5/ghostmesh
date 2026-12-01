@@ -859,3 +859,44 @@ fn test_cli_listen_out_dir_repro_burst_over_64_files() {
     let _ = std::fs::remove_dir_all(&base);
     assert_eq!(missing, 0, "dropped {missing} acknowledged file(s)");
 }
+
+#[test]
+fn test_cli_listen_out_dir_persists_concurrent_chunked_burst() {
+    use ghostmesh_core::identity::PeerIdentity;
+    use ghostmesh_net::node::MeshNode;
+    use std::net::SocketAddr;
+
+    let base = std::env::temp_dir().join(format!("ghostmesh_par68_{}", std::process::id()));
+    let (a, out) = (base.join("a"), base.join("out"));
+    let _ = std::fs::remove_dir_all(&base);
+    init_peer(&a);
+    let (mut child, _r, addr_str) = spawn_listen_args(
+        &a,
+        &["--allow-untrusted", "--out-dir", out.to_str().unwrap()],
+    );
+    let addr: SocketAddr = addr_str.parse().unwrap();
+    let handles: Vec<_> = (0..4)
+        .map(|t| {
+            std::thread::spawn(move || {
+                let id = PeerIdentity::generate(&mut rand_core::OsRng);
+                let node = MeshNode::bind(id, "127.0.0.1:0").unwrap();
+                for j in 0..18 {
+                    let data = vec![(t * 18 + j) as u8; 1024];
+                    let rel = format!("nested/shared/w_{t}_{j}.bin");
+                    node.send_file_to(addr, &rel, &data).unwrap();
+                }
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let _ = (child.kill(), child.wait());
+    for t in 0..4 {
+        for j in 0..18 {
+            let p = out.join(format!("nested/shared/w_{t}_{j}.bin"));
+            assert_eq!(std::fs::read(&p).unwrap(), vec![(t * 18 + j) as u8; 1024]);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
