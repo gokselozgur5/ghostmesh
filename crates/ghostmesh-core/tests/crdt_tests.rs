@@ -414,3 +414,44 @@ fn lww_map_compaction_hlc_boundary_tie_breaking() {
         .is_some_and(|e| e.value.is_none()));
     assert_eq!(map.get(&"live_lt_peer"), Some(&"alive"));
 }
+
+#[test]
+fn lww_map_compaction_merge_and_tombstone_dominance() {
+    let (p1, p2) = (PeerId([1u8; 32]), PeerId([2u8; 32]));
+    let mut a = LwwMap::new();
+    a.set("keep", "v1", HlcTimestamp::new(1000, 0, p1));
+    a.set("old_gone", "v2", HlcTimestamp::new(1000, 1, p1));
+    a.delete("old_gone", HlcTimestamp::new(1500, 0, p1));
+    a.delete("recent_gone", HlcTimestamp::new(2500, 0, p2));
+
+    let mut b = a.clone();
+    let cutoff = HlcTimestamp::new(2000, 0, p1);
+    assert_eq!(a.compact_tombstones_before(&cutoff), 1);
+    assert_eq!(b.compact_tombstones_before(&cutoff), 1);
+
+    let (mut ab, mut ba) = (a.clone(), b.clone());
+    ab.merge(b);
+    ba.merge(a);
+    assert_eq!(ab, ba);
+    let mut idemp = ab.clone();
+    idemp.merge(ab.clone());
+    assert_eq!(idemp, ab);
+    assert_eq!(
+        (ab.entry_count(), ab.live_count(), ab.tombstone_count()),
+        (2, 1, 1)
+    );
+
+    let mut stale = LwwMap::new();
+    stale.set("recent_gone", "stale", HlcTimestamp::new(2000, 0, p2));
+    stale.set("old_gone", "reborn", HlcTimestamp::new(1200, 0, p2));
+    ab.merge(stale);
+
+    assert_eq!(ab.get(&"recent_gone"), None);
+    assert_eq!(ab.get(&"old_gone"), Some(&"reborn"));
+    ab.set("old_gone", "fresh", HlcTimestamp::new(3000, 0, p1));
+    assert_eq!(ab.get(&"old_gone"), Some(&"fresh"));
+    assert_eq!(
+        (ab.entry_count(), ab.live_count(), ab.tombstone_count()),
+        (3, 2, 1)
+    );
+}
