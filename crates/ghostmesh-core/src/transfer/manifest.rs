@@ -53,20 +53,6 @@ pub struct ChunkManifest {
 impl ChunkManifest {
     pub fn build(file_name: String, data: &[u8], chunk_size: usize) -> Result<Self, TransferError> {
         let chunk_size = normalize_chunk_size(chunk_size);
-
-        if data.is_empty() {
-            let root_hash = *blake3::hash(b"").as_bytes();
-            let manifest = Self {
-                file_name,
-                total_size: 0,
-                chunk_size,
-                root_hash,
-                chunks: Vec::new(),
-            };
-            manifest.validate(u64::MAX)?;
-            return Ok(manifest);
-        }
-
         let mut chunks = Vec::new();
         let mut root_hasher = blake3::Hasher::new();
 
@@ -81,15 +67,32 @@ impl ChunkManifest {
             );
         }
 
-        let root_hash = *root_hasher.finalize().as_bytes();
+        Self::finalize_manifest(
+            file_name,
+            data.len() as u64,
+            chunk_size,
+            root_hasher,
+            chunks,
+            u64::MAX,
+        )
+    }
+
+    fn finalize_manifest(
+        file_name: String,
+        total_size: u64,
+        chunk_size: usize,
+        root_hasher: blake3::Hasher,
+        chunks: Vec<ChunkInfo>,
+        max_total_bytes: u64,
+    ) -> Result<Self, TransferError> {
         let manifest = Self {
             file_name,
-            total_size: data.len() as u64,
+            total_size,
             chunk_size,
-            root_hash,
+            root_hash: *root_hasher.finalize().as_bytes(),
             chunks,
         };
-        manifest.validate(u64::MAX)?;
+        manifest.validate(max_total_bytes)?;
         Ok(manifest)
     }
 
