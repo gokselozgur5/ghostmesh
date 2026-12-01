@@ -816,3 +816,46 @@ fn test_cli_sync_push_crdt_convergence_and_fail_closed_errors() {
     );
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_cli_listen_out_dir_repro_burst_over_64_files() {
+    use ghostmesh_core::{identity::PeerIdentity, transfer::ChunkManifest};
+    use ghostmesh_net::{
+        handshake::client_handshake,
+        node::{NodeMessage, MAX_COMPLETED_FILES},
+    };
+    use std::net::TcpStream;
+
+    let base = std::env::temp_dir().join(format!("ghostmesh_burst68_{}", std::process::id()));
+    let (a, out) = (base.join("a"), base.join("out"));
+    let _ = std::fs::remove_dir_all(&base);
+    init_peer(&a);
+    let (mut child, _r, addr) = spawn_listen_args(
+        &a,
+        &["--allow-untrusted", "--out-dir", out.to_str().unwrap()],
+    );
+    let mut rng = rand_core::OsRng;
+    let id = PeerIdentity::generate(&mut rng);
+    let mut stream = client_handshake(TcpStream::connect(&addr).unwrap(), &id, &mut rng).unwrap();
+    let total = MAX_COMPLETED_FILES + 16;
+    for i in 0..total {
+        let man = ChunkManifest::build(format!("f_{i:03}.txt"), &[], 64 * 1024).unwrap();
+        let msg = NodeMessage::SendFileManifest { manifest: man };
+        stream
+            .send_encrypted(&serde_json::to_vec(&msg).unwrap())
+            .unwrap();
+    }
+    for _ in 0..total {
+        assert!(matches!(
+            serde_json::from_slice(&stream.recv_encrypted().unwrap()).unwrap(),
+            NodeMessage::Ack
+        ));
+    }
+    wait_for_file(&out.join(format!("f_{:03}.txt", total - 1)), b"");
+    let _ = (child.kill(), child.wait());
+    let missing = (0..total)
+        .filter(|i| !out.join(format!("f_{i:03}.txt")).exists())
+        .count();
+    let _ = std::fs::remove_dir_all(&base);
+    assert_eq!(missing, 0, "dropped {missing} acknowledged file(s)");
+}
