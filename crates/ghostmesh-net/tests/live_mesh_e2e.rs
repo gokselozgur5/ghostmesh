@@ -286,3 +286,40 @@ fn test_ping_peer_rejects_mismatched_pong_nonce() {
     assert!(matches!(err, NodeError::Protocol(_)));
     assert!(!client.peer_rtts.lock().unwrap().contains_key(&fake_pid));
 }
+
+#[test]
+fn test_lww_sync_handles_multihop_skew_and_equal_timestamps() {
+    let bind = || {
+        let id = PeerIdentity::generate(&mut rand_core::OsRng);
+        MeshNode::bind(id, "127.0.0.1:0").unwrap()
+    };
+    let (node_a, node_b, node_c) = (bind(), bind(), bind());
+    let put = |n: &MeshNode, k: &str, v: &str, ms: u64, author| {
+        let ts = HlcTimestamp::new(ms, 0, author);
+        n.lww_map.lock().unwrap().set(k.into(), v.into(), ts);
+    };
+    let get = |n: &MeshNode, k: &str| n.lww_map.lock().unwrap().get(&k.to_string()).cloned();
+
+    // 1. Multi-hop gossip: older-authored entry from C arrives after A<->B synced at ts=200.
+    put(&node_a, "init_a", "a", 200, node_a.peer_id());
+    put(&node_b, "init_b", "b", 200, node_b.peer_id());
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+    put(&node_c, "late_c", "from_c", 150, node_c.peer_id());
+    node_b.sync_lww_with(node_c.local_addr()).unwrap();
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+    assert_eq!(get(&node_a, "late_c").as_deref(), Some("from_c"));
+
+    // 2. Clock skew: pulling ts=5000 must not hide subsequent local write at ts=1100.
+    put(&node_b, "fast_b", "skew", 5000, node_b.peer_id());
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+    put(&node_a, "local_a", "after_skew", 1100, node_a.peer_id());
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+    assert_eq!(get(&node_b, "local_a").as_deref(), Some("after_skew"));
+
+    // 3. Equal timestamps: second key sharing exact HlcTimestamp must still replicate.
+    put(&node_a, "eq_1", "v1", 6000, node_a.peer_id());
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+    put(&node_a, "eq_2", "v2", 6000, node_a.peer_id());
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+    assert_eq!(get(&node_b, "eq_2").as_deref(), Some("v2"));
+}
