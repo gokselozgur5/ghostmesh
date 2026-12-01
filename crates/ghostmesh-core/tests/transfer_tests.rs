@@ -1,4 +1,5 @@
 use ghostmesh_core::transfer::{ChunkManifest, TransferError, TransferState};
+use std::io::{self, Cursor, Read};
 
 #[test]
 fn chunking_manifest_and_reassembly() {
@@ -82,5 +83,48 @@ fn multi_component_relative_path_validation() {
             matches!(err, Err(TransferError::InvalidFileName(_))),
             "{case:?}"
         );
+    }
+}
+
+struct DripReader<'a>(&'a [u8], usize, bool);
+
+impl Read for DripReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if !self.2 && !self.0.is_empty() {
+            self.2 = true;
+            return Err(io::Error::from(io::ErrorKind::Interrupted));
+        }
+        let n = self.0.len().min(buf.len()).min(self.1);
+        buf[..n].copy_from_slice(&self.0[..n]);
+        self.0 = &self.0[n..];
+        Ok(n)
+    }
+}
+
+#[test]
+fn build_from_reader_matches_build_across_chunk_layouts() {
+    let cases: &[(&[u8], usize)] = &[
+        (b"", 16),
+        (b"", 0),
+        (b"hello", 16),
+        (b"0123456789abcdef", 16),
+        (b"0123456789abcdef0123456789abcdef", 16),
+        (b"streaming-non-aligned-tail-payload-check-12345", 16),
+    ];
+    for &(data, chunk_size) in cases {
+        let expected = ChunkManifest::build("parity.bin".into(), data, chunk_size).unwrap();
+        let streamed =
+            ChunkManifest::build_from_reader("parity.bin", Cursor::new(data), chunk_size, u64::MAX)
+                .unwrap();
+        assert_eq!(streamed, expected);
+
+        let dripped = ChunkManifest::build_from_reader(
+            "parity.bin",
+            DripReader(data, 3, false),
+            chunk_size,
+            u64::MAX,
+        )
+        .unwrap();
+        assert_eq!(dripped, expected);
     }
 }
