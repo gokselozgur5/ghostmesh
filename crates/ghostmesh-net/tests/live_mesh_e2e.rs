@@ -1,9 +1,9 @@
 use ghostmesh_core::crdt::HlcTimestamp;
 use ghostmesh_core::identity::PeerIdentity;
-use ghostmesh_net::handshake::server_handshake;
-use ghostmesh_net::node::{MeshNode, NodeError, NodeMessage};
+use ghostmesh_net::handshake::{client_handshake, server_handshake};
+use ghostmesh_net::node::{LwwDigest, MeshNode, NodeError, NodeMessage};
 use std::collections::HashSet;
-use std::net::TcpListener;
+use std::net::{TcpListener, TcpStream};
 
 #[test]
 fn test_two_node_crdt_convergence() {
@@ -363,4 +363,31 @@ fn test_lww_sync_reverse_initiator_propagates_tombstones() {
     let map_a = node_a.lww_map.lock().unwrap();
     assert_eq!(map_a.get(&"keep".to_string()), None);
     assert_eq!(map_a.get(&"c_late".to_string()).unwrap(), "ok");
+}
+
+#[test]
+fn test_lww_sync_filters_known_entries_incrementally() {
+    let mut rng = rand_core::OsRng;
+    let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let probe_id = PeerIdentity::generate(&mut rng);
+    let ts_old = HlcTimestamp::new(300, 0, node_b.peer_id());
+    let ts_new = HlcTimestamp::new(50, 0, node_b.peer_id());
+    {
+        let mut map = node_b.lww_map.lock().unwrap();
+        map.set("known_hi".into(), "v1".into(), ts_old);
+        map.set("only_new".into(), "delta".into(), ts_new);
+    }
+
+    let stream = TcpStream::connect(node_b.local_addr()).unwrap();
+    let mut enc = client_handshake(stream, &probe_id, &mut rng).unwrap();
+    let known = LwwDigest::from([("known_hi".into(), ts_old)]);
+    let req = serde_json::to_vec(&NodeMessage::SyncLwwRequest { known }).unwrap();
+    enc.send_encrypted(&req).unwrap();
+    let NodeMessage::SyncLwwResponse { delta } =
+        serde_json::from_slice(&enc.recv_encrypted().unwrap()).unwrap()
+    else {
+        panic!("expected SyncLwwResponse");
+    };
+    assert_eq!(delta.entries().len(), 1);
+    assert_eq!(delta.get(&"only_new".to_string()).unwrap(), "delta");
 }
