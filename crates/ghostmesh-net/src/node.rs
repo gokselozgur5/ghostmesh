@@ -125,6 +125,7 @@ pub struct MeshNode {
     peer_lww_push_watermarks: Arc<Mutex<HashMap<PeerId, HlcTimestamp>>>,
     pub transfer_states: Arc<Mutex<HashMap<String, TransferState>>>,
     pub completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    pub peer_rtts: Arc<Mutex<HashMap<PeerId, u64>>>,
     trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
     active_peers: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
@@ -152,6 +153,7 @@ impl MeshNode {
         let peer_lww_push_watermarks = Arc::new(Mutex::new(HashMap::new()));
         let transfer_states = Arc::new(Mutex::new(HashMap::new()));
         let completed_files = Arc::new(Mutex::new(HashMap::new()));
+        let peer_rtts = Arc::new(Mutex::new(HashMap::new()));
         let trusted_peers = Arc::new(Mutex::new(trusted_peers));
         let active_peers = Arc::new(AtomicUsize::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -165,6 +167,7 @@ impl MeshNode {
             peer_lww_push_watermarks,
             transfer_states,
             completed_files,
+            peer_rtts,
             trusted_peers,
             active_peers,
             shutdown,
@@ -196,6 +199,10 @@ impl MeshNode {
 
     pub fn local_addr(&self) -> SocketAddr {
         self.local_addr
+    }
+
+    pub fn active_peers(&self) -> usize {
+        self.active_peers.load(Ordering::SeqCst)
     }
 
     fn session_state(&self) -> SessionState {
