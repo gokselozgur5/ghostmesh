@@ -915,3 +915,34 @@ fn test_completed_handler_persists_burst_and_allows_concurrent_reads() {
     assert_eq!(guard.get("b_2.bin").map(Vec::len), Some(0));
     assert_eq!(recv.completed_file_count(), 0);
 }
+
+#[test]
+fn test_completed_handler_error_suppresses_ack_and_restores_fifo() {
+    use ghostmesh_net::node::CompletedHandler;
+    use std::sync::Arc;
+
+    let mut rng = rand_core::OsRng;
+    let sender = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let recv = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let fail_handler: CompletedHandler =
+        Arc::new(|name, _| Err(NodeError::Protocol(format!("reject {name}"))));
+    recv.set_completed_handler(Some(fail_handler));
+
+    assert!(sender
+        .send_file_to(recv.local_addr(), "empty.bin", &[])
+        .is_err());
+    assert!(sender
+        .send_file_to(recv.local_addr(), "chunk.bin", b"payload")
+        .is_err());
+    assert_eq!(recv.completed_file_count(), 0);
+    assert!(recv.active_transfer_snapshots().is_empty());
+
+    recv.set_completed_handler(None);
+    sender
+        .send_file_to(recv.local_addr(), "ok.bin", b"stored")
+        .unwrap();
+    assert_eq!(
+        recv.completed_file_bytes("ok.bin").as_deref(),
+        Some(&b"stored"[..])
+    );
+}
