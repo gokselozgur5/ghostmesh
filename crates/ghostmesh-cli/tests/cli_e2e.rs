@@ -303,3 +303,37 @@ fn test_cli_sync_uses_ephemeral_peer_id_when_uninitialized() {
     let v2: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
     assert_ne!(v1["crdt"]["hlc"]["peer_id"], v2["crdt"]["hlc"]["peer_id"]);
 }
+
+#[test]
+fn test_cli_sync_fails_on_unreadable_identity() {
+    let base =
+        std::env::temp_dir().join(format!("ghostmesh_sync_unreadable_{}", std::process::id()));
+    let (cfg, data) = (base.join("cfg"), base.join("data"));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(cfg.join("identity.key")).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("sample.txt"), b"payload").unwrap();
+
+    let out = run_cfg(&cfg, &["sync", data.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("sync failed: read identity:"));
+}
+
+#[test]
+fn test_cli_sync_uses_initialized_identity() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_sync_init_id_{}", std::process::id()));
+    let (cfg, data) = (base.join("cfg"), base.join("data"));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("sample.txt"), b"payload").unwrap();
+    let pid = init_peer(&cfg);
+
+    let out = run_cfg(&cfg, &["sync", data.to_str().unwrap(), "--json"]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(out.status.success());
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let bytes: Vec<u8> = serde_json::from_value(val["crdt"]["hlc"]["peer_id"].clone()).unwrap();
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, pid);
+}
