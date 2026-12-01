@@ -383,4 +383,40 @@ mod tests {
         assert!(remaining.contains(&super::PeerId::from_hex(&p2).unwrap()));
         let _ = super::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn untrust_peer_rejects_symlink_unreadable_dir_and_corrupt_store() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = unique_test_dir("untrust_safe");
+        let peer = "aa".repeat(32);
+        let victim = dir.join("victim.json");
+        let store = dir.join("trusted_peers.json");
+        let body = format!("[\"{peer}\"]\n");
+        super::fs::write(&victim, &body).unwrap();
+        symlink(&victim, &store).unwrap();
+        assert!(super::untrust_peer(&dir, &peer)
+            .unwrap_err()
+            .contains("symlink"));
+        assert_eq!(super::fs::read_to_string(&victim).unwrap(), body);
+
+        super::fs::remove_file(&store).unwrap();
+        super::fs::create_dir(&store).unwrap();
+        assert!(super::untrust_peer(&dir, &peer)
+            .unwrap_err()
+            .contains("regular file"));
+
+        super::fs::remove_dir(&store).unwrap();
+        super::fs::write(&store, "{bad").unwrap();
+        assert!(super::untrust_peer(&dir, &peer)
+            .unwrap_err()
+            .contains("parse trust store"));
+
+        super::fs::write(&store, &body).unwrap();
+        super::fs::set_permissions(&store, super::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(super::untrust_peer(&dir, &peer).is_err());
+
+        let _ = super::fs::set_permissions(&store, super::fs::Permissions::from_mode(0o600));
+        let _ = super::fs::remove_dir_all(&dir);
+    }
 }
