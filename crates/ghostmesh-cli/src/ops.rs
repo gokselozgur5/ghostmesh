@@ -20,6 +20,7 @@ pub fn print_usage() {
     println!("Commands:");
     println!("  init [--force]               Initialize persistent Ed25519 identity");
     println!("  trust <peer_id_hex>          Add a trusted peer ID to trust store");
+    println!("  status [--json]              Show local identity and trusted peer status");
     println!("  keygen                       Generate new Ed25519 peer identity");
     println!("  sim-sync                     Simulate encrypted E2EE CRDT sync session");
     println!("  pack <file>                  Create BLAKE3 chunked manifest for file");

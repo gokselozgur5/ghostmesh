@@ -22,6 +22,7 @@ fn main() {
     match args[1].as_str() {
         "init" => run_init_cmd(&args[2..]),
         "trust" => ops::run_trust(expect_one_arg(&args[2..], "ghostmesh trust <peer_id_hex>")),
+        "status" => run_status_cmd(&args[2..]),
         "keygen" => {
             expect_no_args(&args[2..], "ghostmesh keygen");
             ops::run_keygen();
@@ -199,6 +200,18 @@ fn run_bench_cmd(args: &[String]) {
         i += 1;
     }
     ops::run_bench(bytes.unwrap_or(ops::DEFAULT_BENCH_BYTES), json);
+}
+
+fn run_status_cmd(args: &[String]) {
+    const USAGE: &str = "ghostmesh status [--json]";
+    let mut json = false;
+    for arg in args {
+        match arg.as_str() {
+            "--json" if !json => json = true,
+            _ => usage_exit(USAGE),
+        }
+    }
+    ops::run_status(json);
 }
 
 fn take_allow_untrusted<'a, const N: usize>(
