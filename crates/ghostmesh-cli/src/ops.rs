@@ -329,13 +329,58 @@ fn flush_completed_files(node: &MeshNode, out_root: &Path) {
     }
 }
 
-fn persist_out_file(root: &Path, rel: &str, bytes: &[u8]) -> Result<PathBuf, String> {
-    let mut comps = Path::new(rel).components();
-    let ok = matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none();
-    if !ok || rel.contains(['\0', '\\', '/']) {
-        return Err(format!("invalid relative path '{rel}'"));
+fn validate_rel_parts(raw: &str) -> Result<Vec<String>, String> {
+    if raw.is_empty()
+        || raw.contains(['\0', '\\'])
+        || raw
+            .split('/')
+            .any(|s| s.is_empty() || s == "." || s == "..")
+    {
+        return Err(format!("invalid relative path '{raw}'"));
     }
-    let dest = root.join(rel);
+    let mut parts = Vec::new();
+    for comp in Path::new(raw).components() {
+        match comp {
+            Component::Normal(s) => {
+                let seg = s
+                    .to_str()
+                    .ok_or_else(|| format!("non-UTF-8 path '{raw}'"))?;
+                parts.push(seg.to_string());
+            }
+            _ => return Err(format!("unsafe path component in '{raw}'")),
+        }
+    }
+    (!parts.is_empty())
+        .then_some(parts)
+        .ok_or_else(|| format!("empty relative path '{raw}'"))
+}
+
+fn resolve_safe_parent(root: &Path, dirs: &[String]) -> Result<PathBuf, String> {
+    let mut cur = root.to_path_buf();
+    for seg in dirs {
+        cur.push(seg);
+        match fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+                return Err(format!("unsafe directory component '{}'", cur.display()));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                fs::create_dir(&cur).map_err(|e| format!("create dir: {e}"))?;
+            }
+            Err(e) => return Err(format!("inspect dir: {e}")),
+            Ok(_) => {}
+        }
+        cur = fs::canonicalize(&cur).map_err(|e| format!("canonicalize dir: {e}"))?;
+        if !cur.starts_with(root) {
+            return Err("path escapes out-dir".to_string());
+        }
+    }
+    Ok(cur)
+}
+
+fn persist_out_file(root: &Path, rel: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let parts = validate_rel_parts(rel)?;
+    let parent = resolve_safe_parent(root, &parts[..parts.len() - 1])?;
+    let dest = parent.join(&parts[parts.len() - 1]);
     match fs::symlink_metadata(&dest) {
         Ok(m) if m.file_type().is_symlink() || m.is_dir() => {
             return Err(format!("unsafe target path '{}'", dest.display()));
@@ -345,7 +390,7 @@ fn persist_out_file(root: &Path, rel: &str, bytes: &[u8]) -> Result<PathBuf, Str
         }
         _ => {}
     }
-    write_atomic_file(root, &dest, bytes)?;
+    write_atomic_file(&parent, &dest, bytes)?;
     Ok(dest)
 }
 
