@@ -1078,4 +1078,34 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn status_report_covers_uninitialized_trusted_and_corrupt_stores() {
+        let base = std::env::temp_dir().join(format!("ghostmesh_status_u_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+
+        let empty = status_report(&base).unwrap();
+        assert!(!empty.initialized && empty.peer_id.is_none() && !empty.trust_configured);
+        assert!(empty.trusted_peers.is_empty() && empty.trusted_count == 0);
+
+        let (pid, _) = crate::config::init_identity(&base, false).unwrap();
+        fs::write(base.join("trusted_peers.json"), "[]\n").unwrap();
+        let bare = status_report(&base).unwrap();
+        assert!(bare.initialized && bare.trust_configured && bare.trusted_count == 0);
+
+        let (p_hi, p_lo) = ("bb".repeat(32), "aa".repeat(32));
+        crate::config::trust_peer(&base, &p_hi).unwrap();
+        crate::config::trust_peer(&base, &p_lo).unwrap();
+        let full = status_report(&base).unwrap();
+        assert_eq!(full.peer_id.as_deref(), Some(pid.to_hex().as_str()));
+        assert_eq!(full.trusted_peers, vec![p_lo, p_hi]);
+        assert_eq!(full.trusted_count, 2);
+
+        fs::write(base.join("trusted_peers.json"), "{bad").unwrap();
+        assert!(status_report(&base).is_err());
+        fs::write(base.join("trusted_peers.json"), "[]\n").unwrap();
+        fs::write(base.join("identity.key"), b"bad-hex").unwrap();
+        assert!(status_report(&base).is_err());
+        let _ = fs::remove_dir_all(&base);
+    }
 }
