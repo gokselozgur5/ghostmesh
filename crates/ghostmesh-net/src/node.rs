@@ -2055,4 +2055,37 @@ mod tests {
         );
         assert!(lock_recover(&completed).files.is_empty());
     }
+
+    #[test]
+    fn wire_hlc_boundary_validates_max_and_rejects_poisoned_messages() {
+        let p = PeerIdentity::generate(&mut rand_core::OsRng).peer_id();
+        let make_msgs = |ms: u64| {
+            let ts = HlcTimestamp::new(ms, u16::MAX, p);
+            let mut map = LwwMap::new();
+            map.set("k".into(), "v".into(), ts);
+            [
+                NodeMessage::SyncLwwRequest {
+                    known: LwwDigest::from([("k".into(), ts)]),
+                    has_more: false,
+                },
+                NodeMessage::SyncLwwResponse {
+                    delta: map,
+                    has_more: false,
+                },
+                NodeMessage::SyncLwwDigestResponse {
+                    known: LwwDigest::from([("k".into(), ts)]),
+                    has_more: false,
+                },
+            ]
+        };
+        for msg in make_msgs(MAX_WIRE_HLC_PHYSICAL_MS) {
+            assert!(decode_msg(&serde_json::to_vec(&msg).unwrap()).is_ok());
+        }
+        for msg in make_msgs(MAX_WIRE_HLC_PHYSICAL_MS + 1) {
+            assert!(matches!(
+                decode_msg(&serde_json::to_vec(&msg).unwrap()),
+                Err(NodeError::Protocol(_))
+            ));
+        }
+    }
 }
