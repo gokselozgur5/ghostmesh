@@ -83,6 +83,22 @@ impl Drop for PeerSlotGuard {
     }
 }
 
+struct PeerTransferGuard {
+    peer: PeerId,
+    names: HashSet<String>,
+    states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
+}
+
+impl Drop for PeerTransferGuard {
+    fn drop(&mut self) {
+        if let Ok(mut states) = self.states.lock() {
+            for name in self.names.drain() {
+                states.remove(&(self.peer, name));
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct SessionState {
     lww_map: Arc<Mutex<LwwMap<String, String>>>,
@@ -296,22 +312,28 @@ impl MeshNode {
         data: &[u8],
         xfer: &Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
         comp: &Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    ) -> Result<(), NodeError> {
+    ) -> Result<bool, NodeError> {
         let key = (peer, name.to_string());
-        let mut states = xfer.lock().unwrap();
-        let Some(state) = states.get_mut(&key) else {
-            return Err(NodeError::Protocol(format!("unknown transfer: {name}")));
+        let completed_state = {
+            let mut states = xfer.lock().unwrap();
+            let Some(state) = states.get_mut(&key) else {
+                return Err(NodeError::Protocol(format!("unknown transfer: {name}")));
+            };
+            if state.is_chunk_received(idx) {
+                return Ok(false);
+            }
+            if let Err(err) = state.verify_and_store_chunk(idx, data) {
+                states.remove(&key);
+                return Err(err.into());
+            }
+            state.is_complete().then(|| states.remove(&key)).flatten()
         };
-        if state.is_chunk_received(idx) {
-            return Ok(());
-        }
-        state.verify_and_store_chunk(idx, data)?;
-        if state.is_complete() {
+        if let Some(state) = completed_state {
             let bytes = state.reassemble()?;
             comp.lock().unwrap().insert(name.to_string(), bytes);
-            states.remove(&key);
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     fn handle_peer_session(
@@ -326,6 +348,11 @@ impl MeshNode {
             completed_files,
             peer_digests,
         } = state;
+        let mut transfer_guard = PeerTransferGuard {
+            peer: remote_peer,
+            names: HashSet::new(),
+            states: Arc::clone(&transfer_states),
+        };
         while let Ok(plaintext) = enc.recv_encrypted() {
             let msg: NodeMessage = serde_json::from_slice(&plaintext)?;
             match msg {
@@ -357,12 +384,16 @@ impl MeshNode {
                         completed_files.lock().unwrap().insert(name, Vec::new());
                         enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
                     } else {
-                        let key = (remote_peer, name);
+                        let key = (remote_peer, name.clone());
                         let mut states = transfer_states.lock().unwrap();
+                        if !transfer_guard.names.contains(&name) && states.contains_key(&key) {
+                            return Err(NodeError::Protocol("transfer already in progress".into()));
+                        }
                         if states.len() >= MAX_ACTIVE_TRANSFERS && !states.contains_key(&key) {
                             return Err(NodeError::TransferCapacityReached);
                         }
                         states.insert(key, TransferState::new(manifest)?);
+                        transfer_guard.names.insert(name);
                         enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
                     }
                 }
@@ -371,14 +402,16 @@ impl MeshNode {
                     chunk_index,
                     data,
                 } => {
-                    Self::on_chunk(
+                    if Self::on_chunk(
                         remote_peer,
                         &file_name,
                         chunk_index,
                         &data,
                         &transfer_states,
                         &completed_files,
-                    )?;
+                    )? {
+                        transfer_guard.names.remove(&file_name);
+                    }
                     enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
                 }
                 NodeMessage::Ping { nonce } => {
