@@ -220,4 +220,33 @@ mod tests {
 
         let _ = super::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn init_identity_creates_0o600_key_without_leftover_tmp() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = unique_test_dir("create_600");
+        let (peer_id, created) = super::init_identity(&dir, false).unwrap();
+        assert!(created);
+
+        let key_path = dir.join("identity.key");
+        let mode = super::fs::symlink_metadata(&key_path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(super::fs::read_dir(&dir).unwrap().count(), 1);
+        assert_eq!(
+            super::load_identity(&dir).unwrap().unwrap().peer_id(),
+            peer_id
+        );
+
+        for bad_mode in [0o640, 0o604, 0o660, 0o606] {
+            super::fs::set_permissions(&key_path, super::fs::Permissions::from_mode(bad_mode))
+                .unwrap();
+            assert!(super::load_identity(&dir).is_err());
+        }
+        let _ = super::fs::remove_dir_all(&dir);
+    }
 }
