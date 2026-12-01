@@ -1709,4 +1709,38 @@ mod tests {
         assert!(recv.active_transfer_snapshots().is_empty());
         assert!(recv.completed_file_bytes("bad_root.bin").is_none());
     }
+
+    fn for_each_poison(node: &MeshNode) {
+        poison_lock(&node.lww_map);
+        poison_lock(&node.or_set);
+        poison_lock(&node.transfer_states);
+        poison_lock(&node.transfer_owners);
+        poison_lock(&node.peer_lww_digests);
+        poison_lock(&node.peer_rtts);
+        poison_lock(&node.trusted_peers);
+    }
+
+    #[test]
+    fn poisoned_accessors_survive_mutations() {
+        let (node, peer) = (loopback_node(), loopback_node());
+        for_each_poison(&node);
+        let ts = HlcTimestamp::new(10, 0, node.peer_id());
+        node.set_lww("a".into(), "1".into(), ts);
+        assert_eq!(node.get_lww("a").as_deref(), Some("1"));
+        node.delete_lww("a".into(), HlcTimestamp::new(11, 0, node.peer_id()));
+        let mut extra = LwwMap::new();
+        extra.set("b".into(), "2".into(), ts);
+        node.merge_lww(extra);
+        assert_eq!(node.lww_snapshot().entries().len(), 2);
+        node.insert_or_set("x".into()).unwrap();
+        node.remove_or_set("x");
+        let mut add = OrSet::new(peer.peer_id());
+        add.insert("y".into());
+        node.merge_or_set(add).unwrap();
+        assert!(node.or_set_snapshot().contains(&"y".into()));
+        assert!(node.peer_digest_snapshot(peer.peer_id()).is_none());
+        assert!(node.peer_rtt_snapshots().is_empty());
+        node.set_trusted_peers(Some(HashSet::from([peer.peer_id()])));
+        assert!(node.trusted_peers().is_some());
+    }
 }
