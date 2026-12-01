@@ -63,11 +63,16 @@ fn main() {
 }
 
 fn run_tui_cmd(args: &[String]) {
-    let demo = args.iter().any(|a| a == "--demo");
-    let ticks = args
-        .windows(2)
-        .find(|w| w[0] == "--ticks")
-        .and_then(|w| w[1].parse::<u64>().ok());
+    const USAGE: &str = "ghostmesh tui [--demo] [--ticks N]";
+    let (mut demo, mut ticks, mut i) = (false, None, 0);
+    while i < args.len() {
+        match args[i].as_str() {
+            "--demo" => demo = true,
+            "--ticks" => ticks = Some(parse_u64_flag(args, &mut i, USAGE)),
+            _ => usage_exit(USAGE),
+        }
+        i += 1;
+    }
     if demo {
         monitor::run_monitor(ticks);
     } else {
