@@ -388,3 +388,29 @@ fn lww_map_count_metrics_and_selective_compaction() {
     );
     assert_eq!(map.compact_tombstones_before(&future), 0);
 }
+
+#[test]
+fn lww_map_compaction_hlc_boundary_tie_breaking() {
+    let (p1, p2, p3) = (PeerId([1u8; 32]), PeerId([2u8; 32]), PeerId([3u8; 32]));
+    let mut map = LwwMap::new();
+
+    map.delete("dead_lt_logical", HlcTimestamp::new(2000, 4, p3));
+    map.delete("dead_lt_peer", HlcTimestamp::new(2000, 5, p1));
+    map.delete("dead_eq", HlcTimestamp::new(2000, 5, p2));
+    map.delete("dead_gt_peer", HlcTimestamp::new(2000, 5, p3));
+    map.set("live_lt_peer", "alive", HlcTimestamp::new(2000, 5, p1));
+
+    let cutoff = HlcTimestamp::new(2000, 5, p2);
+    assert_eq!(map.compact_tombstones_before(&cutoff), 2);
+    assert_eq!(
+        (map.entry_count(), map.live_count(), map.tombstone_count()),
+        (3, 1, 2)
+    );
+    assert!(map.get_entry(&"dead_lt_logical").is_none());
+    assert!(map.get_entry(&"dead_lt_peer").is_none());
+    assert!(map.get_entry(&"dead_eq").is_some_and(|e| e.value.is_none()));
+    assert!(map
+        .get_entry(&"dead_gt_peer")
+        .is_some_and(|e| e.value.is_none()));
+    assert_eq!(map.get(&"live_lt_peer"), Some(&"alive"));
+}
