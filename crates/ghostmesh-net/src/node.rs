@@ -9,6 +9,8 @@ use thiserror::Error;
 
 pub const MAX_TRANSFER_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_ACTIVE_TRANSFERS: usize = 64;
+pub const MAX_COMPLETED_FILES: usize = 64;
+pub const MAX_COMPLETED_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CONCURRENT_PEERS: usize = 64;
 pub const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -69,7 +71,7 @@ pub enum NodeMessage {
 
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -105,7 +107,34 @@ struct SessionState {
     or_set: Arc<Mutex<OrSet<String>>>,
     transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
     completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    completed_order: Arc<Mutex<VecDeque<String>>>,
     peer_digests: Arc<Mutex<PeerDigests>>,
+}
+
+fn store_completed_with_limits(
+    completed: &Mutex<HashMap<String, Vec<u8>>>,
+    order: &Mutex<VecDeque<String>>,
+    name: String,
+    bytes: Vec<u8>,
+    (max_files, max_bytes): (usize, usize),
+) {
+    if bytes.len() > max_bytes || max_files == 0 {
+        return;
+    }
+    let mut map = completed.lock().unwrap();
+    let mut fifo = order.lock().unwrap();
+    if map.remove(&name).is_some() {
+        fifo.retain(|existing| existing != &name);
+    }
+    let mut total_bytes: usize = map.values().map(Vec::len).sum();
+    while map.len() >= max_files || total_bytes + bytes.len() > max_bytes {
+        let Some(oldest) = fifo.pop_front() else {
+            break;
+        };
+        total_bytes -= map.remove(&oldest).map_or(0, |v| v.len());
+    }
+    fifo.push_back(name.clone());
+    map.insert(name, bytes);
 }
 
 pub type LwwDigest = BTreeMap<String, HlcTimestamp>;
@@ -159,6 +188,7 @@ pub struct MeshNode {
     pub peer_lww_digests: Arc<Mutex<PeerDigests>>,
     pub transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
     pub completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    completed_order: Arc<Mutex<VecDeque<String>>>,
     pub peer_rtts: Arc<Mutex<HashMap<PeerId, u64>>>,
     trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
     active_peers: Arc<AtomicUsize>,
@@ -186,6 +216,7 @@ impl MeshNode {
         let peer_lww_digests = Arc::new(Mutex::new(HashMap::new()));
         let transfer_states = Arc::new(Mutex::new(HashMap::new()));
         let completed_files = Arc::new(Mutex::new(HashMap::new()));
+        let completed_order = Arc::new(Mutex::new(VecDeque::new()));
         let peer_rtts = Arc::new(Mutex::new(HashMap::new()));
         let trusted_peers = Arc::new(Mutex::new(trusted_peers));
         let active_peers = Arc::new(AtomicUsize::new(0));
@@ -199,6 +230,7 @@ impl MeshNode {
             peer_lww_digests,
             transfer_states,
             completed_files,
+            completed_order,
             peer_rtts,
             trusted_peers,
             active_peers,
@@ -243,6 +275,7 @@ impl MeshNode {
             or_set: Arc::clone(&self.or_set),
             transfer_states: Arc::clone(&self.transfer_states),
             completed_files: Arc::clone(&self.completed_files),
+            completed_order: Arc::clone(&self.completed_order),
             peer_digests: Arc::clone(&self.peer_lww_digests),
         }
     }
@@ -312,6 +345,7 @@ impl MeshNode {
         data: &[u8],
         xfer: &Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
         comp: &Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        order: &Arc<Mutex<VecDeque<String>>>,
     ) -> Result<bool, NodeError> {
         let key = (peer, name.to_string());
         let completed_state = {
@@ -330,7 +364,8 @@ impl MeshNode {
         };
         if let Some(state) = completed_state {
             let bytes = state.reassemble()?;
-            comp.lock().unwrap().insert(name.to_string(), bytes);
+            let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
+            store_completed_with_limits(comp, order, name.to_string(), bytes, limits);
             return Ok(true);
         }
         Ok(false)
@@ -346,6 +381,7 @@ impl MeshNode {
             or_set,
             transfer_states,
             completed_files,
+            completed_order,
             peer_digests,
         } = state;
         let mut transfer_guard = PeerTransferGuard {
@@ -381,7 +417,14 @@ impl MeshNode {
                     manifest.validate(MAX_TRANSFER_BYTES)?;
                     let name = manifest.file_name.clone();
                     if manifest.total_size == 0 {
-                        completed_files.lock().unwrap().insert(name, Vec::new());
+                        let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
+                        store_completed_with_limits(
+                            &completed_files,
+                            &completed_order,
+                            name,
+                            Vec::new(),
+                            limits,
+                        );
                         enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
                     } else {
                         let key = (remote_peer, name.clone());
@@ -409,6 +452,7 @@ impl MeshNode {
                         &data,
                         &transfer_states,
                         &completed_files,
+                        &completed_order,
                     )? {
                         transfer_guard.names.remove(&file_name);
                     }
