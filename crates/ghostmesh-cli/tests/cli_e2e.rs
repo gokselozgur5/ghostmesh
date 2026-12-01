@@ -249,3 +249,22 @@ fn test_cli_listen_send_rejects_untrusted() {
     assert!(!denied.status.success());
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_cli_listen_send_accepts_trusted() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_accept_e2e_{}", std::process::id()));
+    let (dir_a, dir_b, payload) = (base.join("a"), base.join("b"), base.join("msg.txt"));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(&payload, b"trusted payload").unwrap();
+    let (pid_a, pid_b) = (init_peer(&dir_a), init_peer(&dir_b));
+    assert!(run_cfg(&dir_a, &["trust", &pid_b]).status.success());
+    assert!(run_cfg(&dir_b, &["trust", &pid_a]).status.success());
+
+    let (mut child, _reader, addr) = spawn_listen(&dir_a);
+    let ok = run_cfg(&dir_b, &["send", &addr, payload.to_str().unwrap()]);
+    let _ = (child.kill(), child.wait());
+    assert!(ok.status.success());
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("Successfully sent msg.txt"));
+    let _ = std::fs::remove_dir_all(&base);
+}
