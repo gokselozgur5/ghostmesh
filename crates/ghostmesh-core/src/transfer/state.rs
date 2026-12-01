@@ -23,11 +23,7 @@ impl TransferState {
     }
 
     pub fn missing_chunks(&self) -> Vec<usize> {
-        self.received_mask
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, &rec)| if !rec { Some(idx) } else { None })
-            .collect()
+        missing_indices(&self.received_mask)
     }
 
     pub fn is_complete(&self) -> bool {
@@ -72,6 +68,13 @@ impl TransferState {
 
         Ok(output)
     }
+}
+
+fn missing_indices(mask: &[bool]) -> Vec<usize> {
+    mask.iter()
+        .enumerate()
+        .filter_map(|(idx, &rec)| (!rec).then_some(idx))
+        .collect()
 }
 
 fn verify_chunk_payload<'a>(
