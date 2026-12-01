@@ -34,7 +34,9 @@ pub enum NodeError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum NodeMessage {
-    SyncLwwRequest,
+    SyncLwwRequest {
+        since: Option<HlcTimestamp>,
+    },
     SyncLwwResponse {
         delta: LwwMap<String, String>,
     },
@@ -267,9 +269,10 @@ impl MeshNode {
         while let Ok(plaintext) = enc.recv_encrypted() {
             let msg: NodeMessage = serde_json::from_slice(&plaintext)?;
             match msg {
-                NodeMessage::SyncLwwRequest => {
-                    let delta = lww_map.lock().unwrap().delta_since(None);
-                    advance_watermark(&tx_watermarks, remote_peer, max_delta_timestamp(&delta));
+                NodeMessage::SyncLwwRequest { since } => {
+                    let delta = lww_map.lock().unwrap().delta_since(since.as_ref());
+                    let sent_max = max_delta_timestamp(&delta).max(since);
+                    advance_watermark(&tx_watermarks, remote_peer, sent_max);
                     let resp = NodeMessage::SyncLwwResponse { delta };
                     enc.send_encrypted(&serde_json::to_vec(&resp)?)?;
                 }
@@ -337,22 +340,29 @@ impl MeshNode {
 
     pub fn sync_lww_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
         let mut enc = self.connect_peer(peer_addr)?;
-
-        let req = NodeMessage::SyncLwwRequest;
-        enc.send_encrypted(&serde_json::to_vec(&req)?)?;
-        let resp_bytes = enc.recv_encrypted()?;
-        let resp: NodeMessage = serde_json::from_slice(&resp_bytes)?;
-
-        if let NodeMessage::SyncLwwResponse { delta } = resp {
-            self.lww_map.lock().unwrap().merge(delta);
-        } else {
-            return Err(NodeError::Protocol("expected SyncLwwResponse".into()));
-        }
-
-        let my_delta = self.lww_map.lock().unwrap().delta_since(None);
+        let peer = enc.remote_peer();
+        let since = self.peer_lww_watermarks.lock().unwrap().get(&peer).copied();
+        enc.send_encrypted(&serde_json::to_vec(&NodeMessage::SyncLwwRequest { since })?)?;
+        let resp: NodeMessage = serde_json::from_slice(&enc.recv_encrypted()?)?;
+        let delta = match resp {
+            NodeMessage::SyncLwwResponse { delta } => delta,
+            _ => return Err(NodeError::Protocol("expected SyncLwwResponse".into())),
+        };
+        let pulled_max = max_delta_timestamp(&delta);
+        let tx = &self.peer_lww_push_watermarks;
+        let push_since = tx.lock().unwrap().get(&peer).copied();
+        let my_delta = {
+            let mut guard = self.lww_map.lock().unwrap();
+            let local_delta = guard.delta_since(push_since.as_ref());
+            guard.merge(delta);
+            local_delta
+        };
+        advance_watermark(&self.peer_lww_watermarks, peer, pulled_max);
+        let pushed_max = max_delta_timestamp(&my_delta).max(pulled_max);
         let push_msg = NodeMessage::SyncLwwResponse { delta: my_delta };
         enc.send_encrypted(&serde_json::to_vec(&push_msg)?)?;
         let _ = enc.recv_encrypted()?;
+        advance_watermark(&self.peer_lww_push_watermarks, peer, pushed_max);
         Ok(())
     }
 
