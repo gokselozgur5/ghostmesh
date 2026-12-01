@@ -742,3 +742,47 @@ fn test_oversized_lww_digest_request_paginates_and_guards_continuation() {
         assert!(enc.recv_encrypted().is_err());
     }
 }
+
+#[test]
+fn test_repro_cross_session_transfer_eviction_race() {
+    let mut rng = rand_core::OsRng;
+    let recv = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let peer = PeerIdentity::generate(&mut rng);
+    let data = vec![0xD4u8; 80 * 1024];
+    let man = ChunkManifest::build("race.bin".into(), &data, 64 * 1024).unwrap();
+    let dial = || {
+        let s = TcpStream::connect(recv.local_addr()).unwrap();
+        client_handshake(s, &peer, &mut rand_core::OsRng).unwrap()
+    };
+    let send = |c: &mut ghostmesh_net::handshake::EncryptedStream, m: &NodeMessage| {
+        c.send_encrypted(&serde_json::to_vec(m).unwrap()).unwrap();
+    };
+    let chunk = |idx: usize, bytes: Vec<u8>| NodeMessage::SendFileChunk {
+        file_name: "race.bin".into(),
+        chunk_index: idx,
+        data: bytes,
+    };
+    let (mut s1, mut s2, mut s3) = (dial(), dial(), dial());
+    let man_msg = NodeMessage::SendFileManifest {
+        manifest: man.clone(),
+    };
+    send(&mut s1, &man_msg);
+    let _ = s1.recv_encrypted().unwrap();
+    send(&mut s1, &chunk(0, data[..man.chunks[0].length].to_vec()));
+    let _ = s1.recv_encrypted().unwrap();
+    send(&mut s2, &chunk(1, vec![0xFF; man.chunks[1].length]));
+    assert!(s2.recv_encrypted().is_err());
+    assert!(recv
+        .transfer_states
+        .lock()
+        .unwrap()
+        .contains_key(&(peer.peer_id(), "race.bin".into())));
+    let c1 = chunk(1, data[man.chunks[1].offset as usize..].to_vec());
+    send(&mut s3, &c1);
+    assert!(s3.recv_encrypted().is_err());
+    send(&mut s1, &c1);
+    let ack: NodeMessage = serde_json::from_slice(&s1.recv_encrypted().unwrap()).unwrap();
+    assert!(matches!(ack, NodeMessage::Ack));
+    assert_eq!(recv.completed_files.lock().unwrap()["race.bin"], data);
+    assert!(recv.transfer_states.lock().unwrap().is_empty());
+}
