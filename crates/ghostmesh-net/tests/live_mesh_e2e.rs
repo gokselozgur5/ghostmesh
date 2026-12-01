@@ -1076,3 +1076,48 @@ fn test_lww_multibatch_response_caps() {
         .unwrap();
     assert!(enc.recv_encrypted().is_err() && node.lww_snapshot().entries().is_empty());
 }
+
+#[test]
+fn test_lww_incremental_push_filters_against_session_digest() {
+    let mut rng = rand_core::OsRng;
+    let node = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let ts = HlcTimestamp::new(10, 0, node.peer_id());
+    let (srv_id, listener) = (
+        PeerIdentity::generate(&mut rng),
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+    );
+    let addr = listener.local_addr().unwrap();
+    node.set_lww("k1".into(), "v1".into(), ts);
+    node.set_lww("k2".into(), "v2".into(), ts);
+    let h = std::thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        let mut s_enc = server_handshake(s, &srv_id, &mut rand_core::OsRng).unwrap();
+        let _ = s_enc.recv_encrypted().unwrap();
+        let empty = NodeMessage::SyncLwwResponse {
+            delta: LwwMap::new(),
+            has_more: false,
+        };
+        s_enc
+            .send_encrypted(&serde_json::to_vec(&empty).unwrap())
+            .unwrap();
+        let _ = s_enc.recv_encrypted().unwrap();
+        let dig = NodeMessage::SyncLwwDigestResponse {
+            known: LwwDigest::from([("k1".into(), ts)]),
+            has_more: false,
+        };
+        s_enc
+            .send_encrypted(&serde_json::to_vec(&dig).unwrap())
+            .unwrap();
+        let pushed: NodeMessage = serde_json::from_slice(&s_enc.recv_encrypted().unwrap()).unwrap();
+        s_enc
+            .send_encrypted(&serde_json::to_vec(&NodeMessage::Ack).unwrap())
+            .unwrap();
+        let NodeMessage::SyncLwwResponse { delta, .. } = pushed else {
+            panic!("expected push");
+        };
+        assert_eq!(delta.entries().len(), 1);
+        assert_eq!(delta.get(&"k2".into()).map(String::as_str), Some("v2"));
+    });
+    node.sync_lww_with(addr).unwrap();
+    h.join().unwrap();
+}
