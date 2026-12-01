@@ -40,6 +40,25 @@ impl SyncState {
         state
     }
 
+    /// Merges remote CRDT state and advances the local HLC past all observed timestamps.
+    pub fn merge(&mut self, other: &SyncState, now_ms: u64) {
+        let peer = self.hlc.peer_id;
+        self.file_hashes.merge(other.file_hashes.clone());
+        self.active_files.merge(other.active_files.clone());
+        self.hlc = self.hlc.merge(&other.hlc, now_ms, peer);
+        if let Some(max_ts) = self
+            .file_hashes
+            .entries()
+            .values()
+            .map(|e| e.timestamp)
+            .max()
+        {
+            if max_ts >= self.hlc {
+                self.hlc = self.hlc.merge(&max_ts, now_ms, peer);
+            }
+        }
+    }
+
     pub fn apply_manifests(&mut self, manifests: &[ChunkManifest], now_ms: u64) {
         let peer = self.hlc.peer_id;
         let present: BTreeSet<&str> = manifests.iter().map(|m| m.file_name.as_str()).collect();
