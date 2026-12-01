@@ -85,7 +85,7 @@ use ghostmesh_core::transfer::TransferState;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 type WorkerEntry = (Option<TcpStream>, JoinHandle<()>);
@@ -115,6 +115,22 @@ fn classify_accept_error(err: &io::Error) -> AcceptErrorAction {
 
 fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShutdownPhase {
+    Running,
+    InProgress,
+    Complete,
+}
+
+struct ShutdownCompleteGuard<'a>(&'a Mutex<ShutdownPhase>, &'a Condvar);
+
+impl Drop for ShutdownCompleteGuard<'_> {
+    fn drop(&mut self) {
+        *lock_recover(self.0) = ShutdownPhase::Complete;
+        self.1.notify_all();
+    }
 }
 
 struct WorkerGuard {
@@ -403,6 +419,8 @@ pub struct MeshNode {
     trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
     active_peers: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
+    shutdown_state: Mutex<ShutdownPhase>,
+    shutdown_cv: Condvar,
     workers: Arc<Mutex<HashMap<u64, WorkerEntry>>>,
     listener_handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -449,10 +467,12 @@ impl MeshNode {
             trusted_peers,
             active_peers,
             shutdown,
+            shutdown_state: Mutex::new(ShutdownPhase::Running),
+            shutdown_cv: Condvar::new(),
             workers,
             listener_handle: Mutex::new(None),
         };
-        *node.listener_handle.lock().unwrap() = Some(node.start_accept_loop(listener));
+        *lock_recover(&node.listener_handle) = Some(node.start_accept_loop(listener));
         Ok(node)
     }
 
@@ -466,10 +486,27 @@ impl MeshNode {
 
     pub fn shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
-        if let Some(h) = self.listener_handle.lock().unwrap().take() {
+        {
+            let mut phase = lock_recover(&self.shutdown_state);
+            match *phase {
+                ShutdownPhase::Complete => return,
+                ShutdownPhase::InProgress => {
+                    while *phase != ShutdownPhase::Complete {
+                        phase = self
+                            .shutdown_cv
+                            .wait(phase)
+                            .unwrap_or_else(|e| e.into_inner());
+                    }
+                    return;
+                }
+                ShutdownPhase::Running => *phase = ShutdownPhase::InProgress,
+            }
+        }
+        let _complete = ShutdownCompleteGuard(&self.shutdown_state, &self.shutdown_cv);
+        if let Some(h) = lock_recover(&self.listener_handle).take() {
             let _ = h.join();
         }
-        let entries: Vec<_> = self.workers.lock().unwrap().drain().collect();
+        let entries: Vec<_> = lock_recover(&self.workers).drain().collect();
         for (_, (stream, _)) in &entries {
             if let Some(s) = stream {
                 let _ = s.shutdown(Shutdown::Both);
