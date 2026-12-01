@@ -118,6 +118,30 @@ pub fn trust_peer(dir: &Path, peer_hex: &str) -> Result<bool, String> {
     Ok(inserted)
 }
 
+pub fn untrust_peer(dir: &Path, peer_hex: &str) -> Result<bool, String> {
+    let peer_id = PeerId::from_hex(peer_hex).map_err(|e| format!("invalid peer_id: {e}"))?;
+    let path = dir.join("trusted_peers.json");
+    let Some(mut peers) = read_trust_store(&path)? else {
+        return Ok(false);
+    };
+    let normalized = peer_id.to_hex();
+    let before = peers.len();
+    peers.retain(|entry| entry != &normalized && PeerId::from_hex(entry).ok() != Some(peer_id));
+    if peers.len() == before {
+        return Ok(false);
+    }
+    let json =
+        serde_json::to_string_pretty(&peers).map_err(|e| format!("encode trust store: {e}"))?;
+    write_private_atomic(
+        dir,
+        &path,
+        "write trust store",
+        "trusted_peers.json",
+        &format!("{json}\n"),
+    )?;
+    Ok(true)
+}
+
 fn decode_seed_hex(hex: &str) -> Result<[u8; 32], String> {
     let s = hex.trim();
     if s.len() != 64 {
