@@ -80,25 +80,25 @@ fn test_two_node_orset_sync_and_add_wins() {
     let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
     let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
 
-    node_a.or_set.lock().unwrap().insert("alpha".into());
-    node_a.or_set.lock().unwrap().insert("shared".into());
-    node_b.or_set.lock().unwrap().insert("beta".into());
+    node_a.insert_or_set("alpha".into()).unwrap();
+    node_a.insert_or_set("shared".into()).unwrap();
+    node_b.insert_or_set("beta".into()).unwrap();
 
     node_a.sync_or_set_with(node_b.local_addr()).unwrap();
 
-    let elems_a = node_a.or_set.lock().unwrap().elements();
-    let elems_b = node_b.or_set.lock().unwrap().elements();
+    let elems_a = node_a.or_set_snapshot().elements();
+    let elems_b = node_b.or_set_snapshot().elements();
     assert_eq!(elems_a, elems_b);
     assert!(elems_a.contains("alpha") && elems_a.contains("beta") && elems_a.contains("shared"));
 
-    node_b.or_set.lock().unwrap().remove(&"alpha".to_string());
-    node_b.or_set.lock().unwrap().remove(&"shared".to_string());
-    node_a.or_set.lock().unwrap().insert("shared".into());
+    node_b.remove_or_set("alpha");
+    node_b.remove_or_set("shared");
+    node_a.insert_or_set("shared".into()).unwrap();
 
     node_a.sync_or_set_with(node_b.local_addr()).unwrap();
 
-    let final_a = node_a.or_set.lock().unwrap().elements();
-    let final_b = node_b.or_set.lock().unwrap().elements();
+    let final_a = node_a.or_set_snapshot().elements();
+    let final_b = node_b.or_set_snapshot().elements();
     assert_eq!(final_a, final_b);
     assert!(!final_a.contains("alpha"));
     assert!(final_a.contains("beta") && final_a.contains("shared"));
@@ -214,16 +214,12 @@ fn test_ping_peer_measures_rtt_and_enforces_allowlist() {
     let rtt_ab = node_a.ping_peer(node_b.local_addr()).unwrap();
     let rtt_ba = node_b.ping_peer(node_a.local_addr()).unwrap();
     assert!(rtt_ab < 5000 && rtt_ba < 5000);
-    assert_eq!(node_a.peer_rtts.lock().unwrap().get(&pid_b), Some(&rtt_ab));
-    assert_eq!(node_b.peer_rtts.lock().unwrap().get(&pid_a), Some(&rtt_ba));
+    assert_eq!(node_a.peer_rtt_snapshots().get(&pid_b), Some(&rtt_ab));
+    assert_eq!(node_b.peer_rtt_snapshots().get(&pid_a), Some(&rtt_ba));
 
     let err = node_a.ping_peer(eve.local_addr()).unwrap_err();
     assert!(matches!(err, NodeError::UntrustedPeer(p) if p == eve.peer_id()));
-    assert!(!node_a
-        .peer_rtts
-        .lock()
-        .unwrap()
-        .contains_key(&eve.peer_id()));
+    assert!(!node_a.peer_rtt_snapshots().contains_key(&eve.peer_id()));
 }
 
 #[test]
@@ -249,7 +245,7 @@ fn test_ping_peer_rejects_mismatched_pong_nonce() {
     let err = client.ping_peer(addr).unwrap_err();
     server.join().unwrap();
     assert!(matches!(err, NodeError::Protocol(_)));
-    assert!(!client.peer_rtts.lock().unwrap().contains_key(&fake_pid));
+    assert!(!client.peer_rtt_snapshots().contains_key(&fake_pid));
 }
 
 #[test]
