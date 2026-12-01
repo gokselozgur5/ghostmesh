@@ -399,16 +399,20 @@ impl Drop for AnnounceGuard {
     }
 }
 
-fn resolve_announce_addr(addr_str: &str) -> Result<SocketAddr, String> {
+fn resolve_target_addr(kind: &str, addr_str: &str) -> Result<SocketAddr, String> {
     let addr = addr_str
         .to_socket_addrs()
-        .map_err(|e| format!("invalid announce addr '{addr_str}': {e}"))?
+        .map_err(|e| format!("invalid {kind} addr '{addr_str}': {e}"))?
         .next()
-        .ok_or_else(|| format!("resolve announce addr '{addr_str}'"))?;
+        .ok_or_else(|| format!("resolve {kind} addr '{addr_str}'"))?;
     if addr.port() == 0 {
-        return Err(format!("invalid announce port 0 in '{addr_str}'"));
+        return Err(format!("invalid {kind} port 0 in '{addr_str}'"));
     }
     Ok(addr)
+}
+
+fn resolve_announce_addr(addr_str: &str) -> Result<SocketAddr, String> {
+    resolve_target_addr("announce", addr_str)
 }
 
 fn spawn_announce_loop(
@@ -693,6 +697,14 @@ mod tests {
     fn announce_loop_emits_valid_beacon_and_stops_on_drop() {
         assert!(resolve_announce_addr("not-an-addr").is_err());
         assert!(resolve_announce_addr("127.0.0.1:0").is_err());
+        assert!(resolve_target_addr("push", "not-an-addr").is_err());
+        assert!(resolve_target_addr("push", "127.0.0.1:0").is_err());
+        assert_eq!(
+            resolve_target_addr("push", "127.0.0.1:9000")
+                .unwrap()
+                .port(),
+            9000
+        );
         let recv = UdpSocket::bind("127.0.0.1:0").unwrap();
         recv.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let target = recv.local_addr().unwrap();
