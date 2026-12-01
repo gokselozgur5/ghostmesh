@@ -30,6 +30,8 @@ pub enum NodeError {
     PeerCapacityReached,
     #[error("active transfer limit reached")]
     TransferCapacityReached,
+    #[error("untrusted peer: {0}")]
+    UntrustedPeer(PeerId),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,7 +63,7 @@ pub enum NodeMessage {
 
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -117,6 +119,7 @@ pub struct MeshNode {
     peer_lww_push_watermarks: Arc<Mutex<HashMap<PeerId, HlcTimestamp>>>,
     pub transfer_states: Arc<Mutex<HashMap<String, TransferState>>>,
     pub completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
     active_peers: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
     listener_handle: Mutex<Option<JoinHandle<()>>>,
@@ -124,6 +127,14 @@ pub struct MeshNode {
 
 impl MeshNode {
     pub fn bind(identity: PeerIdentity, bind_addr: &str) -> Result<Self, NodeError> {
+        Self::bind_with_trusted(identity, bind_addr, None)
+    }
+
+    pub fn bind_with_trusted(
+        identity: PeerIdentity,
+        bind_addr: &str,
+        trusted_peers: Option<HashSet<PeerId>>,
+    ) -> Result<Self, NodeError> {
         let listener = TcpListener::bind(bind_addr)?;
         listener.set_nonblocking(true)?;
         let local_addr = listener.local_addr()?;
@@ -135,6 +146,7 @@ impl MeshNode {
         let peer_lww_push_watermarks = Arc::new(Mutex::new(HashMap::new()));
         let transfer_states = Arc::new(Mutex::new(HashMap::new()));
         let completed_files = Arc::new(Mutex::new(HashMap::new()));
+        let trusted_peers = Arc::new(Mutex::new(trusted_peers));
         let active_peers = Arc::new(AtomicUsize::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
 
@@ -147,12 +159,21 @@ impl MeshNode {
             peer_lww_push_watermarks,
             transfer_states,
             completed_files,
+            trusted_peers,
             active_peers,
             shutdown,
             listener_handle: Mutex::new(None),
         };
         *node.listener_handle.lock().unwrap() = Some(node.start_accept_loop(listener));
         Ok(node)
+    }
+
+    pub fn set_trusted_peers(&self, trusted_peers: Option<HashSet<PeerId>>) {
+        *self.trusted_peers.lock().unwrap() = trusted_peers;
+    }
+
+    pub fn trusted_peers(&self) -> Option<HashSet<PeerId>> {
+        self.trusted_peers.lock().unwrap().clone()
     }
 
     pub fn shutdown(&self) {
