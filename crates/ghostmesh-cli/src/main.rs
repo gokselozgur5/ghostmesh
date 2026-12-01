@@ -164,18 +164,20 @@ fn run_init_cmd(args: &[String]) {
 }
 
 fn run_sync_cmd(args: &[String]) {
-    const USAGE: &str = "ghostmesh sync <dir> [--json]";
-    let (mut json, mut dir) = (false, None);
-    for arg in args {
-        if arg == "--json" {
-            json = true;
-        } else if arg.starts_with('-') || dir.is_some() {
-            usage_exit(USAGE);
-        } else {
-            dir = Some(arg.as_str());
+    const USAGE: &str = "ghostmesh sync <dir> [--json] [--push <addr>] [--allow-untrusted]";
+    let (mut json, mut allow, mut push, mut dir, mut i) = (false, false, None, None, 0);
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" if !json => json = true,
+            "--allow-untrusted" if !allow => allow = true,
+            "--push" => parse_unique_flag(&mut push, args, &mut i, USAGE),
+            a if a.starts_with('-') || a.is_empty() || dir.is_some() => usage_exit(USAGE),
+            a => dir = Some(a),
         }
+        i += 1;
     }
-    ops::run_sync(dir.unwrap_or_else(|| usage_exit(USAGE)), json);
+    let dir = dir.unwrap_or_else(|| usage_exit(USAGE));
+    ops::run_sync_with_options(dir, json, push, allow);
 }
 
 fn take_allow_untrusted<'a, const N: usize>(
