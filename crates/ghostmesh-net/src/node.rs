@@ -113,18 +113,22 @@ fn classify_accept_error(err: &io::Error) -> AcceptErrorAction {
     }
 }
 
+fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 struct WorkerGuard {
     id: u64,
     slots: Arc<AtomicUsize>,
+    done: Arc<AtomicBool>,
     workers: Arc<Mutex<HashMap<u64, WorkerEntry>>>,
 }
 
 impl Drop for WorkerGuard {
     fn drop(&mut self) {
-        if let Ok(mut w) = self.workers.lock() {
-            w.remove(&self.id);
-        }
         self.slots.fetch_sub(1, Ordering::SeqCst);
+        self.done.store(true, Ordering::SeqCst);
+        lock_recover(&self.workers).remove(&self.id);
     }
 }
 
@@ -533,7 +537,7 @@ impl MeshNode {
         active_peers: &Arc<AtomicUsize>,
         workers: &Arc<Mutex<HashMap<u64, WorkerEntry>>>,
         mut accept_next: impl FnMut() -> io::Result<TcpStream>,
-        mut spawn_worker: impl FnMut(TcpStream, WorkerGuard) -> JoinHandle<()>,
+        mut spawn_worker: impl FnMut(TcpStream, WorkerGuard) -> io::Result<JoinHandle<()>>,
     ) {
         let mut next_id = 0u64;
         while !shutdown.load(Ordering::SeqCst) {
@@ -568,7 +572,7 @@ impl MeshNode {
         next_id: &mut u64,
         active_peers: &Arc<AtomicUsize>,
         workers: &Arc<Mutex<HashMap<u64, WorkerEntry>>>,
-        spawn_worker: &mut impl FnMut(TcpStream, WorkerGuard) -> JoinHandle<()>,
+        spawn_worker: &mut impl FnMut(TcpStream, WorkerGuard) -> io::Result<JoinHandle<()>>,
     ) {
         if active_peers.load(Ordering::SeqCst) >= MAX_CONCURRENT_PEERS {
             return;
@@ -579,14 +583,29 @@ impl MeshNode {
         let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
         *next_id += 1;
         let dup = stream.try_clone().ok();
+        let done = Arc::new(AtomicBool::new(false));
         let guard = WorkerGuard {
             id: *next_id,
             slots: Arc::clone(active_peers),
+            done: Arc::clone(&done),
             workers: Arc::clone(workers),
         };
-        let mut map = workers.lock().unwrap();
-        let h = spawn_worker(stream, guard);
-        map.insert(*next_id, (dup, h));
+        let Ok(h) = spawn_worker(stream, guard) else {
+            std::thread::sleep(Duration::from_millis(15));
+            return;
+        };
+        let exited = {
+            let mut map = lock_recover(workers);
+            if done.load(Ordering::SeqCst) {
+                Some(h)
+            } else {
+                map.insert(*next_id, (dup, h));
+                None
+            }
+        };
+        if let Some(h) = exited {
+            let _ = h.join();
+        }
     }
 
     fn spawn_peer_worker(
@@ -595,15 +614,16 @@ impl MeshNode {
         state: SessionState,
         trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
         slot_guard: WorkerGuard,
-    ) -> JoinHandle<()> {
-        std::thread::spawn(move || {
+    ) -> io::Result<JoinHandle<()>> {
+        let name = format!("ghostmesh-peer-{}", slot_guard.id);
+        std::thread::Builder::new().name(name).spawn(move || {
             let session_id = slot_guard.id;
             let _guard = slot_guard;
             if state.shutdown.load(Ordering::SeqCst) {
                 return;
             }
             let mut rng = rand_core::OsRng;
-            let allowed = trusted_peers.lock().unwrap().clone();
+            let allowed = lock_recover(&trusted_peers).clone();
             if let Ok(mut enc) = crate::handshake::server_handshake_with_allowlist(
                 stream,
                 &identity,
@@ -1157,7 +1177,7 @@ mod tests {
             || events.pop_front().unwrap(),
             move |_stream, guard| {
                 acc_bg.fetch_add(1, Ordering::SeqCst);
-                std::thread::spawn(move || drop(guard))
+                Ok(std::thread::spawn(move || drop(guard)))
             },
         );
         let entries: Vec<_> = workers.lock().unwrap().drain().collect();
