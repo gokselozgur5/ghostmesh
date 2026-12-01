@@ -693,6 +693,49 @@ impl MeshNode {
         store.files.drain().map(|(k, v)| (k, v.bytes)).collect()
     }
 
+    pub fn set_lww(&self, key: String, value: String, timestamp: HlcTimestamp) {
+        lock_recover(&self.lww_map).set(key, value, timestamp);
+    }
+
+    pub fn delete_lww(&self, key: String, timestamp: HlcTimestamp) {
+        lock_recover(&self.lww_map).delete(key, timestamp);
+    }
+
+    pub fn get_lww(&self, key: &str) -> Option<String> {
+        lock_recover(&self.lww_map).get(&key.to_string()).cloned()
+    }
+
+    pub fn merge_lww(&self, other: LwwMap<String, String>) {
+        lock_recover(&self.lww_map).merge(other);
+    }
+
+    pub fn lww_snapshot(&self) -> LwwMap<String, String> {
+        lock_recover(&self.lww_map).clone()
+    }
+
+    pub fn insert_or_set(&self, element: String) -> Result<(), NodeError> {
+        let mut guard = lock_recover(&self.or_set);
+        if or_set_entries(&guard) >= MAX_ORSET_ENTRIES {
+            return Err(NodeError::Protocol("OrSet capacity exceeded".into()));
+        }
+        guard
+            .try_insert(element)
+            .map(|_| ())
+            .map_err(|e| NodeError::Protocol(e.to_string()))
+    }
+
+    pub fn remove_or_set(&self, element: &str) {
+        lock_recover(&self.or_set).remove(&element.to_string());
+    }
+
+    pub fn merge_or_set(&self, incoming: OrSet<String>) -> Result<(), NodeError> {
+        merge_or_set_bounded(&self.or_set, incoming, MAX_ORSET_ENTRIES)
+    }
+
+    pub fn or_set_snapshot(&self) -> OrSet<String> {
+        lock_recover(&self.or_set).clone()
+    }
+
     fn session_state(&self) -> SessionState {
         SessionState {
             lww_map: Arc::clone(&self.lww_map),
