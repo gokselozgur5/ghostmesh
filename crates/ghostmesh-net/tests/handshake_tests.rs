@@ -165,3 +165,27 @@ fn test_encrypted_stream_rekey_roundtrip() {
         assert_eq!(alice.recv_encrypted().unwrap(), b"s2c-rekeyed");
     }
 }
+
+#[test]
+fn test_encrypted_stream_rekey_salt_mismatch_rejected() {
+    let (mut alice, mut bob) = connect_encrypted_pair();
+
+    alice.rekey(b"salt-alpha");
+    bob.rekey(b"salt-beta");
+    assert_eq!(alice.epoch(), (1, 1));
+    assert_eq!(bob.epoch(), (1, 1));
+
+    alice.send_encrypted(b"desync-c2s").unwrap();
+    let c2s_err = bob.recv_encrypted().unwrap_err();
+    assert!(matches!(
+        c2s_err,
+        HandshakeError::Crypto(ghostmesh_core::CryptoError::DecryptionFailed)
+    ));
+
+    bob.send_encrypted(b"desync-s2c").unwrap();
+    let s2c_err = alice.recv_encrypted().unwrap_err();
+    assert!(matches!(
+        s2c_err,
+        HandshakeError::Crypto(ghostmesh_core::CryptoError::DecryptionFailed)
+    ));
+}
