@@ -1,6 +1,15 @@
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_net::discovery::*;
-use std::net::UdpSocket;
+use std::net::{SocketAddr, UdpSocket};
+
+fn sample_peer(seed: u8, addr: &str, tcp_port: u16, timestamp_ms: u64) -> DiscoveredPeer {
+    DiscoveredPeer {
+        peer_id: PeerIdentity::from_seed(&[seed; 32]).peer_id().to_hex(),
+        addr: addr.parse::<SocketAddr>().unwrap(),
+        tcp_port,
+        timestamp_ms,
+    }
+}
 
 #[test]
 fn test_discovery_beacon_encode_decode_roundtrip() {
@@ -80,4 +89,25 @@ fn test_beacon_verify_within_skew_accepts_bounds_and_rejects_stale_or_future() {
             max_skew_ms: 500
         }
     ));
+}
+
+#[test]
+fn test_discovery_cache_ttl_expiry_and_upsert_refresh() {
+    let mut cache = DiscoveryCache::new(5_000, 4);
+    let p1 = sample_peer(1, "127.0.0.1:45454", 7001, 1_000);
+    cache.upsert(p1.clone(), 1_000);
+
+    assert_eq!(cache.prune_expired(5_999), 0);
+    assert_eq!(cache.active_peers(5_999), vec![p1.clone()]);
+    assert_eq!(cache.prune_expired(6_000), 1);
+    assert!(cache.is_empty());
+
+    cache.upsert(p1, 6_000);
+    let mut refreshed = sample_peer(1, "127.0.0.2:45455", 7002, 8_000);
+    refreshed.peer_id = refreshed.peer_id.to_uppercase();
+    cache.upsert(refreshed.clone(), 8_000);
+
+    assert_eq!(cache.len(), 1);
+    let active = cache.active_peers(11_500);
+    assert_eq!(active, vec![refreshed]);
 }
