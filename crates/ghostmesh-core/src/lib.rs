@@ -7,7 +7,7 @@ pub mod identity;
 pub mod sync;
 pub mod transfer;
 
-pub use announcement::PeerAnnouncement;
+pub use announcement::{AnnouncementError, PeerAnnouncement};
 pub use crdt::{HlcTimestamp, LwwEntry, LwwMap, OrSet, PNCounter};
 pub use crypto::{CryptoError, KeyExchange, SessionCipher, SessionKey};
 pub use identity::{IdentityError, PeerId, PeerIdentity};
