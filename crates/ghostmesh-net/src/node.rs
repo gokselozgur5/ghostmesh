@@ -56,6 +56,12 @@ pub enum NodeMessage {
         #[serde(default)]
         has_more: bool,
     },
+    SyncLwwDigestRequest,
+    SyncLwwDigestResponse {
+        known: LwwDigest,
+        #[serde(default)]
+        has_more: bool,
+    },
     SyncOrSetRequest,
     SyncOrSetResponse {
         state: OrSet<String>,
@@ -463,6 +469,27 @@ fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
         NodeMessage::Ack => Ok(()),
         _ => Err(NodeError::Protocol("expected Ack".into())),
     }
+}
+
+fn send_lww_digest_batches(
+    enc: &mut EncryptedStream,
+    digest: &LwwDigest,
+    shutdown: Option<&AtomicBool>,
+    build: impl Fn(LwwDigest, bool) -> NodeMessage,
+) -> Result<(), NodeError> {
+    let batches = split_lww_digest_batches(digest, MAX_SYNC_BATCH_BYTES)?;
+    let total = batches.len();
+    for (idx, batch) in batches.into_iter().enumerate() {
+        if shutdown.is_some_and(|s| s.load(Ordering::SeqCst)) {
+            return Ok(());
+        }
+        let has_more = idx + 1 < total;
+        send_msg(enc, &build(batch, has_more))?;
+        if has_more {
+            expect_ack(enc)?;
+        }
+    }
+    Ok(())
 }
 
 fn send_or_set_payload(
@@ -1169,6 +1196,17 @@ impl MeshNode {
                         );
                     }
                     send_msg(enc, &NodeMessage::Ack)?;
+                }
+                NodeMessage::SyncLwwDigestRequest => {
+                    let digest = lww_summary(&lock_recover(&lww_map));
+                    send_lww_digest_batches(enc, &digest, Some(&shutdown), |known, has_more| {
+                        NodeMessage::SyncLwwDigestResponse { known, has_more }
+                    })?;
+                }
+                NodeMessage::SyncLwwDigestResponse { .. } => {
+                    return Err(NodeError::Protocol(
+                        "unexpected SyncLwwDigestResponse".into(),
+                    ));
                 }
                 NodeMessage::SyncOrSetRequest => {
                     let state = lock_recover(&or_set).clone();
