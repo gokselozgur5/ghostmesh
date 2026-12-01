@@ -63,27 +63,14 @@ fn hash_prefix(root_hash: [u8; 32]) -> String {
 }
 
 fn snapshot_active_transfers(node: &MeshNode) -> Vec<TransferProgress> {
-    let Ok(xfers) = node.transfer_states.lock() else {
-        return Vec::new();
-    };
-    let mut active: Vec<_> = xfers.iter().collect();
-    active.sort_by(|(ka, a), (kb, b)| {
-        a.manifest
-            .file_name
-            .cmp(&b.manifest.file_name)
-            .then_with(|| ka.0.cmp(&kb.0))
-    });
-    active
+    node.active_transfer_snapshots()
         .into_iter()
-        .map(|(_, st)| {
-            let total = st.manifest.chunks.len();
-            TransferProgress {
-                file_name: st.manifest.file_name.clone(),
-                total_chunks: total,
-                completed_chunks: total.saturating_sub(st.missing_chunks().len()),
-                total_bytes: st.manifest.total_size,
-                root_hash_prefix: hash_prefix(st.manifest.root_hash),
-            }
+        .map(|meta| TransferProgress {
+            file_name: meta.file_name,
+            total_chunks: meta.total_chunks,
+            completed_chunks: meta.completed_chunks,
+            total_bytes: meta.total_bytes,
+            root_hash_prefix: hash_prefix(meta.root_hash),
         })
         .collect()
 }
@@ -114,17 +101,13 @@ impl MonitorState {
         let peer_hex = node.peer_id().to_hex();
         let short = peer_hex.get(..4).unwrap_or(&peer_hex);
         let addr = node.local_addr();
-        let crdt = node.lww_map.lock().map_or(0, |m| m.entries().len() as u64);
-        let or_elems = node.or_set.lock().map(|o| o.elements()).unwrap_or_default();
+        let crdt = node.lww_snapshot().entries().len() as u64;
+        let or_elems = node.or_set_snapshot().elements();
         let rtts: HashMap<String, u32> = node
-            .peer_rtts
-            .lock()
-            .map(|m| {
-                m.iter()
-                    .map(|(p, &ms)| (p.to_hex(), ms.min(u32::MAX as u64) as u32))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .peer_rtt_snapshots()
+            .into_iter()
+            .map(|(p, ms)| (p.to_hex(), ms.min(u32::MAX as u64) as u32))
+            .collect();
         let mut peers: BTreeSet<String> = or_elems.iter().cloned().collect();
         peers.extend(rtts.keys().cloned());
         peers.remove(&peer_hex);
@@ -309,7 +292,7 @@ mod tests {
         let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
         let rtt = node_a.ping_peer(node_b.local_addr()).unwrap() as u32;
         let disc = "f".repeat(64);
-        node_a.or_set.lock().unwrap().insert(disc.clone());
+        node_a.insert_or_set(disc.clone()).unwrap();
 
         let st = MonitorState::from_live_node(&node_a, 7, 12);
         let b_idx = st
@@ -361,7 +344,7 @@ mod tests {
         let mut rng = OsRng;
         let node = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
         for i in 0..80 {
-            node.or_set.lock().unwrap().insert(format!("peer_{i:03}"));
+            node.insert_or_set(format!("peer_{i:03}")).unwrap();
         }
         let st = MonitorState::from_live_node(&node, 1, 10);
         assert!(st.nodes.len() <= 64);
@@ -375,7 +358,7 @@ mod tests {
         let peer = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
         let rtt = node.ping_peer(peer.local_addr()).unwrap() as u32;
         for i in 0..80 {
-            node.or_set.lock().unwrap().insert(format!("0000_{i:03}"));
+            node.insert_or_set(format!("0000_{i:03}")).unwrap();
         }
         let st = MonitorState::from_live_node(&node, 2, 10);
         let idx = st
