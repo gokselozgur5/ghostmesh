@@ -1196,3 +1196,49 @@ fn test_repro_wire_rejects_poisoned_hlc_timestamps() {
         .unwrap();
     assert!(enc.recv_encrypted().is_err() && node.lww_snapshot().entries().is_empty());
 }
+
+#[test]
+fn test_wire_client_pull_and_digest_reject_poisoned_hlc() {
+    let mut rng = rand_core::OsRng;
+    let node = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let spawn_reply = |poison_digest: bool| {
+        let srv_id = PeerIdentity::generate(&mut rand_core::OsRng);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let h = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut enc = server_handshake(s, &srv_id, &mut rand_core::OsRng).unwrap();
+            let _ = enc.recv_encrypted().unwrap();
+            let bad = HlcTimestamp::new(u64::MAX / 2 + 1, 0, srv_id.peer_id());
+            let mut delta = LwwMap::new();
+            if !poison_digest {
+                delta.set("k".into(), "v".into(), bad);
+            }
+            let r1 = NodeMessage::SyncLwwResponse {
+                delta,
+                has_more: false,
+            };
+            enc.send_encrypted(&serde_json::to_vec(&r1).unwrap())
+                .unwrap();
+            if poison_digest {
+                let _ = enc.recv_encrypted().unwrap();
+                let r2 = NodeMessage::SyncLwwDigestResponse {
+                    known: LwwDigest::from([("k".into(), bad)]),
+                    has_more: false,
+                };
+                enc.send_encrypted(&serde_json::to_vec(&r2).unwrap())
+                    .unwrap();
+            }
+        });
+        (addr, h)
+    };
+    for poison_digest in [false, true] {
+        let (addr, h) = spawn_reply(poison_digest);
+        assert!(matches!(
+            node.sync_lww_with(addr),
+            Err(NodeError::Protocol(_))
+        ));
+        h.join().unwrap();
+    }
+    assert!(node.lww_snapshot().entries().is_empty());
+}
