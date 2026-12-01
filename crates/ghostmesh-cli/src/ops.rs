@@ -1194,4 +1194,47 @@ mod tests {
         assert!(status_report(&base).is_err());
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn inspect_manifest_validates_valid_empty_corrupt_and_missing_inputs() {
+        let base = std::env::temp_dir().join(format!("gm_insp_u_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let mf_path = base.join("ok.json");
+        let mf = ChunkManifest::build("multi.bin".into(), &vec![7u8; 70_000], DEFAULT_CHUNK_SIZE)
+            .unwrap();
+        fs::write(&mf_path, serde_json::to_vec(&mf).unwrap()).unwrap();
+        let report = inspect_manifest(&mf_path).unwrap();
+        assert_eq!(report.file_name, "multi.bin");
+        assert_eq!(report.total_size, 70_000);
+        assert_eq!(report.chunk_size, DEFAULT_CHUNK_SIZE);
+        assert_eq!(report.chunk_count, 2);
+        assert_eq!(
+            report.root_hash,
+            blake3::Hash::from(mf.root_hash).to_hex().to_string()
+        );
+        let empty = ChunkManifest::build("empty.bin".into(), &[], DEFAULT_CHUNK_SIZE).unwrap();
+        fs::write(&mf_path, serde_json::to_vec(&empty).unwrap()).unwrap();
+        let empty_rep = inspect_manifest(&mf_path).unwrap();
+        assert_eq!((empty_rep.total_size, empty_rep.chunk_count), (0, 0));
+        assert_eq!(empty_rep.root_hash, blake3::hash(b"").to_hex().to_string());
+        let check_err = |bytes: &[u8], needle: &str| {
+            fs::write(&mf_path, bytes).unwrap();
+            assert!(inspect_manifest(&mf_path).unwrap_err().contains(needle));
+        };
+        let mut bad_hash = mf.clone();
+        bad_hash.root_hash[0] ^= 1;
+        check_err(&serde_json::to_vec(&bad_hash).unwrap(), "invalid manifest");
+        let mut bad_name = mf;
+        bad_name.file_name = "../bad".into();
+        check_err(&serde_json::to_vec(&bad_name).unwrap(), "invalid manifest");
+        check_err(b"{bad", "parse manifest");
+        assert!(inspect_manifest(&base.join("missing.json"))
+            .unwrap_err()
+            .contains("read manifest"));
+        assert!(inspect_manifest(&base)
+            .unwrap_err()
+            .contains("regular file"));
+        let _ = fs::remove_dir_all(&base);
+    }
 }
