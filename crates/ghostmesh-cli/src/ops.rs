@@ -9,8 +9,11 @@ use ghostmesh_core::{
 use rand_core::OsRng;
 use std::fs;
 use std::io::Write;
+use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 pub fn print_usage() {
     println!("ghostmesh CLI");
@@ -198,7 +201,6 @@ pub fn run_verify(manifest_path: &str, file_path: &str) {
 
 use ghostmesh_net::discovery::DiscoveryBeacon;
 use ghostmesh_net::node::MeshNode;
-use std::net::UdpSocket;
 
 pub fn run_live_demo() {
     let mut rng = OsRng;
@@ -243,8 +245,6 @@ pub fn run_live_demo() {
         file.len()
     );
 }
-
-use std::net::ToSocketAddrs;
 
 fn bind_configured_node(bind_addr: &str, allow_untrusted: bool) -> Result<MeshNode, String> {
     let dir = crate::config::config_dir()?;
@@ -300,24 +300,105 @@ pub fn run_listen_with_options(
     addr_str: &str,
     allow_untrusted: bool,
     out_dir: Option<&Path>,
-    _announce_addr: Option<&str>,
+    announce_addr: Option<&str>,
 ) {
     let out_root = out_dir
         .map(prepare_out_dir)
         .transpose()
         .unwrap_or_else(|e| exit_err("listen", e));
+    let announce_target = announce_addr
+        .map(resolve_announce_addr)
+        .transpose()
+        .unwrap_or_else(|e| exit_err("listen", e));
     let node =
         bind_configured_node(addr_str, allow_untrusted).unwrap_or_else(|e| exit_err("listen", e));
+    let _announce = announce_target
+        .map(|t| {
+            spawn_announce_loop(
+                Arc::clone(&node.identity),
+                node.local_addr().port(),
+                t,
+                Duration::from_millis(500),
+            )
+        })
+        .transpose()
+        .unwrap_or_else(|e| exit_err("listen", e));
     println!("Listening on {}", node.local_addr());
     println!("Node PeerId: {}", node.peer_id());
     println!("Node is active. Waiting for incoming connections...");
     if let Some(root) = out_root {
         loop {
             flush_completed_files(&node, &root);
-            std::thread::sleep(std::time::Duration::from_millis(25));
+            std::thread::sleep(Duration::from_millis(25));
         }
     }
     std::thread::park();
+}
+
+struct AnnounceGuard {
+    stop: Arc<AtomicBool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for AnnounceGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn resolve_announce_addr(addr_str: &str) -> Result<SocketAddr, String> {
+    let addr = addr_str
+        .to_socket_addrs()
+        .map_err(|e| format!("invalid announce addr '{addr_str}': {e}"))?
+        .next()
+        .ok_or_else(|| format!("resolve announce addr '{addr_str}'"))?;
+    if addr.port() == 0 {
+        return Err(format!("invalid announce port 0 in '{addr_str}'"));
+    }
+    Ok(addr)
+}
+
+fn spawn_announce_loop(
+    identity: Arc<PeerIdentity>,
+    tcp_port: u16,
+    target: SocketAddr,
+    interval: Duration,
+) -> Result<AnnounceGuard, String> {
+    let bind = if target.is_ipv6() {
+        "[::]:0"
+    } else {
+        "0.0.0.0:0"
+    };
+    let sock = UdpSocket::bind(bind).map_err(|e| format!("bind announce socket: {e}"))?;
+    sock.set_broadcast(true)
+        .map_err(|e| format!("enable broadcast: {e}"))?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&stop);
+    let target_str = target.to_string();
+    let handle = std::thread::spawn(move || {
+        while !flag.load(Ordering::Acquire) {
+            let ts = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis() as u64);
+            let beacon = DiscoveryBeacon::new(&identity, tcp_port, ts);
+            if let Err(e) = beacon.send_beacon(&sock, &target_str) {
+                eprintln!("listen announce failed: {e}");
+            }
+            let mut waited = Duration::ZERO;
+            while waited < interval && !flag.load(Ordering::Acquire) {
+                let step = (interval - waited).min(Duration::from_millis(50));
+                std::thread::sleep(step);
+                waited += step;
+            }
+        }
+    });
+    Ok(AnnounceGuard {
+        stop,
+        handle: Some(handle),
+    })
 }
 
 fn flush_completed_files(node: &MeshNode, out_root: &Path) {
