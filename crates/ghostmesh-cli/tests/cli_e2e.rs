@@ -1011,3 +1011,48 @@ fn test_cli_status_uninitialized_and_initialized_with_trusted_peers() {
     assert!(t_out.contains("trusted_peers: 2") && t_out.find(&lo) < t_out.find(&hi));
     let _ = std::fs::remove_dir_all(&cfg);
 }
+
+#[test]
+fn test_cli_status_rejects_corrupt_files_and_invalid_flags() {
+    let cfg = std::env::temp_dir().join(format!("ghostmesh_status_err_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cfg);
+    std::fs::create_dir_all(&cfg).unwrap();
+
+    std::fs::write(cfg.join("identity.key"), b"not-valid-hex").unwrap();
+    let bad_id = run_cfg(&cfg, &["status", "--json"]);
+    assert_eq!(bad_id.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad_id.stderr).contains("status failed:"));
+
+    std::fs::remove_file(cfg.join("identity.key")).unwrap();
+    std::fs::write(cfg.join("trusted_peers.json"), "{bad").unwrap();
+    let bad_trust = run_cfg(&cfg, &["status"]);
+    assert_eq!(bad_trust.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&bad_trust.stderr).contains("status failed:"));
+
+    let no_home = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .arg("status")
+        .env_remove("GHOSTMESH_CONFIG_DIR")
+        .env_remove("HOME")
+        .output()
+        .unwrap();
+    assert_eq!(no_home.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&no_home.stderr).contains("status failed:"));
+
+    for args in [
+        &["status", "--unknown"][..],
+        &["status", "--json", "--json"][..],
+        &["status", "extra"][..],
+        &["status", ""][..],
+    ] {
+        let out = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "args={args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Usage: ghostmesh status [--json]"),
+            "args={args:?}"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&cfg);
+}
