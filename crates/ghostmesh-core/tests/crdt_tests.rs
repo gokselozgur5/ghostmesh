@@ -1,3 +1,4 @@
+use ghostmesh_core::crdt::or_set::OrSetError;
 use ghostmesh_core::crdt::{HlcTimestamp, LwwMap, OrSet};
 use ghostmesh_core::identity::PeerId;
 use serde::de::{self, value::SeqDeserializer, Deserialize, IntoDeserializer, Visitor};
@@ -120,6 +121,7 @@ fn or_set_merge_does_not_adopt_foreign_next_seq() {
 
 enum DeVal {
     U64(u64),
+    Str(&'static str),
     Seq(Vec<DeVal>),
 }
 
@@ -135,6 +137,7 @@ impl<'de> de::Deserializer<'de> for DeVal {
     fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         match self {
             DeVal::U64(v) => visitor.visit_u64(v),
+            DeVal::Str(s) => visitor.visit_str(s),
             DeVal::Seq(v) => visitor.visit_seq(SeqDeserializer::new(v.into_iter())),
         }
     }
@@ -165,4 +168,51 @@ fn or_set_merge_rejects_remote_u64_max_next_seq_poisoning() {
     local.merge(OrSet::deserialize(raw).expect("deserialize OrSet"));
     assert_ne!(local.insert("healthy".to_string()).seq, u64::MAX);
     assert!(local.contains(&"healthy".to_string()));
+}
+
+fn de_peer(b: u64) -> DeVal {
+    DeVal::Seq((0..32).map(|_| DeVal::U64(b)).collect())
+}
+
+fn de_orset(adds: Vec<DeVal>, removals: Vec<DeVal>, next_seq: u64, peer: u64) -> OrSet<String> {
+    let raw = DeVal::Seq(vec![
+        DeVal::Seq(adds),
+        DeVal::Seq(removals),
+        DeVal::U64(next_seq),
+        de_peer(peer),
+    ]);
+    OrSet::deserialize(raw).expect("deserialize OrSet")
+}
+
+#[test]
+fn or_set_self_rehydration_and_near_max_poisoning() {
+    let (p1, p2) = (PeerId([1u8; 32]), PeerId([2u8; 32]));
+    let mut origin = OrSet::new(p1);
+    origin.insert("keep".to_string());
+    origin.insert("gone".to_string());
+    let mut remote = OrSet::new(p2);
+    remote.merge(origin);
+    remote.remove(&"gone".to_string());
+
+    let mut restarted = OrSet::new(p1);
+    restarted.merge(remote);
+    assert_eq!(restarted.next_seq(), 2);
+    assert_eq!(restarted.insert("next".to_string()).seq, 3);
+
+    let add_poison = DeVal::Seq(vec![
+        DeVal::Str("poison"),
+        DeVal::Seq(vec![de_peer(1), DeVal::U64(u64::MAX)]),
+    ]);
+    let near_max = DeVal::Seq(vec![de_peer(1), DeVal::U64(u64::MAX - 1)]);
+    restarted.merge(de_orset(vec![add_poison], vec![near_max], u64::MAX, 2));
+    assert_eq!(restarted.next_seq(), 3);
+    assert_eq!(restarted.insert("safe".to_string()).seq, 4);
+    restarted.remove(&"poison".to_string());
+    assert!(restarted.contains(&"safe".to_string()));
+
+    let mut saturated = de_orset(vec![], vec![], u64::MAX, 1);
+    assert_eq!(
+        saturated.try_insert("x".into()),
+        Err(OrSetError::SequenceExhausted)
+    );
 }
