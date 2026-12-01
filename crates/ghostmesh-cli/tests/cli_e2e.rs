@@ -443,3 +443,35 @@ fn test_cli_verify_and_listen_send_edge_errors() {
     );
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_cli_rejects_bad_args_across_subcommands() {
+    let cases: &[&[&str]] = &[
+        &["init", "--unknown"],
+        &["trust", "aa", "extra"],
+        &["pack", "a", "extra"],
+        &["verify", "a", "b", "extra"],
+        &["listen", "127.0.0.1:0", "extra"],
+        &["send", "a", "b", "extra"],
+        &["sim-sync", "extra"],
+        &["live-demo", "extra"],
+        &["tui", "--ticks", "nope"],
+        &["tui", "--ticks"],
+        &["discover", "--timeout-ms"],
+        &["sync", "--unknown"],
+    ];
+    for case in cases {
+        assert_no_panic_fail(case, "Usage:");
+    }
+    #[cfg(unix)]
+    {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+        let out = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+            .args([OsStr::new("pack"), OsStr::from_bytes(b"bad_\xff")])
+            .output()
+            .unwrap();
+        assert!(!out.status.success());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("non-UTF-8"));
+    }
+}
