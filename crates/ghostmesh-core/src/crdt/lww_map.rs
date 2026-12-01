@@ -66,6 +66,21 @@ impl<K: Ord + Clone, V: Clone> LwwMap<K, V> {
         &self.entries
     }
 
+    /// Returns the total number of entries, including deletion tombstones.
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns the number of active entries with a present value.
+    pub fn live_count(&self) -> usize {
+        self.entries.values().filter(|e| e.value.is_some()).count()
+    }
+
+    /// Returns the number of deletion tombstones currently retained.
+    pub fn tombstone_count(&self) -> usize {
+        self.entries.values().filter(|e| e.value.is_none()).count()
+    }
+
     pub fn merge(&mut self, other: Self) {
         for (key, remote_entry) in other.entries {
             if let Some(local_entry) = self.entries.get_mut(&key) {
