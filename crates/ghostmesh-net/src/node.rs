@@ -1675,4 +1675,38 @@ mod tests {
             assert!(lock_recover(&states).is_empty() && lock_recover(&owners).is_empty());
         }
     }
+
+    #[test]
+    fn reassemble_error_cleans_transfer_state() {
+        let mut rng = rand_core::OsRng;
+        let recv = loopback_node();
+        let id_b = PeerIdentity::generate(&mut rng);
+        let data = b"payload";
+        let man = ChunkManifest::build("bad_root.bin".into(), data, 64 * 1024).unwrap();
+        let mut sb = crate::handshake::client_handshake(
+            TcpStream::connect(recv.local_addr()).unwrap(),
+            &id_b,
+            &mut rng,
+        )
+        .unwrap();
+        let msg = NodeMessage::SendFileManifest { manifest: man };
+        sb.send_encrypted(&serde_json::to_vec(&msg).unwrap())
+            .unwrap();
+        let _ = sb.recv_encrypted().unwrap();
+        lock_recover(&recv.transfer_states)
+            .get_mut(&(id_b.peer_id(), "bad_root.bin".into()))
+            .unwrap()
+            .manifest
+            .root_hash = [0xFF; 32];
+        let chunk = NodeMessage::SendFileChunk {
+            file_name: "bad_root.bin".into(),
+            chunk_index: 0,
+            data: data.to_vec(),
+        };
+        sb.send_encrypted(&serde_json::to_vec(&chunk).unwrap())
+            .unwrap();
+        assert!(sb.recv_encrypted().is_err());
+        assert!(recv.active_transfer_snapshots().is_empty());
+        assert!(recv.completed_file_bytes("bad_root.bin").is_none());
+    }
 }
