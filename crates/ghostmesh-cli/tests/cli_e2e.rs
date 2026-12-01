@@ -727,3 +727,53 @@ fn test_cli_pack_and_verify_multichunk_and_corruption() {
     assert_no_panic_fail(&["verify", m, s], "size mismatch");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+fn wait_for_file(path: &std::path::Path, expected: &[u8]) {
+    for _ in 0..40 {
+        if std::fs::read(path).ok().as_deref() == Some(expected) {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(std::fs::read(path).unwrap(), expected);
+}
+
+#[test]
+fn test_cli_sync_push_nested_dir_against_listen_out_dir() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_sync_push_e2e_{}", std::process::id()));
+    let (a, b, src, out) = (
+        base.join("a"),
+        base.join("b"),
+        base.join("src"),
+        base.join("out"),
+    );
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(src.join("nested/sub")).unwrap();
+    let deep = vec![0xCDu8; 70_000];
+    std::fs::write(src.join("root.txt"), b"hello root").unwrap();
+    std::fs::write(src.join("nested/sub/deep.bin"), &deep).unwrap();
+    std::fs::write(src.join("nested/empty.txt"), b"").unwrap();
+    let (pid_a, pid_b) = (init_peer(&a), init_peer(&b));
+    assert!(run_cfg(&a, &["trust", &pid_b]).status.success());
+    assert!(run_cfg(&b, &["trust", &pid_a]).status.success());
+
+    let (mut child, _r, addr) = spawn_listen_args(&a, &["--out-dir", out.to_str().unwrap()]);
+    let pushed = run_cfg(
+        &b,
+        &["sync", src.to_str().unwrap(), "--push", &addr, "--json"],
+    );
+    assert!(
+        pushed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&pushed.stderr)
+    );
+    let val: serde_json::Value = serde_json::from_slice(&pushed.stdout).unwrap();
+    assert_eq!(val["pushed"]["peer"], addr);
+    assert_eq!(val["pushed"]["files_sent"], 3);
+    assert_eq!(val["pushed"]["bytes_sent"], 70_010);
+    wait_for_file(&out.join("root.txt"), b"hello root");
+    wait_for_file(&out.join("nested/sub/deep.bin"), &deep);
+    wait_for_file(&out.join("nested/empty.txt"), b"");
+    let _ = (child.kill(), child.wait());
+    let _ = std::fs::remove_dir_all(&base);
+}
