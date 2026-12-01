@@ -1,5 +1,5 @@
 use ghostmesh_net::wire::*;
-use std::io::Cursor;
+use std::io::{Cursor, ErrorKind};
 
 #[test]
 fn test_message_kind_roundtrip() {
@@ -36,4 +36,30 @@ fn test_oversized_frame_rejection() {
     let mut cursor = Cursor::new(invalid_header);
     let result = read_frame(&mut cursor);
     assert!(result.is_err());
+}
+
+fn assert_unexpected_eof(bytes: &[u8]) {
+    let mut cursor = Cursor::new(bytes);
+    match read_frame(&mut cursor) {
+        Err(WireError::Io(err)) => assert_eq!(err.kind(), ErrorKind::UnexpectedEof),
+        other => panic!("expected UnexpectedEof, got {other:?}"),
+    }
+}
+
+#[test]
+fn test_truncated_length_prefix_returns_unexpected_eof() {
+    let prefix = 16u32.to_be_bytes();
+    for len in 0..4 {
+        assert_unexpected_eof(&prefix[..len]);
+    }
+}
+
+#[test]
+fn test_truncated_payload_returns_unexpected_eof() {
+    let declared_len = 8u32.to_be_bytes();
+    for payload_len in [0usize, 1, 7] {
+        let mut frame = Vec::from(declared_len);
+        frame.resize(4 + payload_len, 0xAB);
+        assert_unexpected_eof(&frame);
+    }
 }
