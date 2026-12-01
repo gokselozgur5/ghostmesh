@@ -1778,4 +1778,42 @@ mod tests {
             Some(&b"ok"[..])
         );
     }
+
+    #[test]
+    fn orset_mutation_accessors_enforce_capacity_invariant() {
+        let node = loopback_node();
+        for i in 0..MAX_ORSET_ENTRIES {
+            node.insert_or_set(format!("e_{i}")).unwrap();
+        }
+        assert!(matches!(
+            node.insert_or_set("overflow".into()),
+            Err(NodeError::Protocol(_))
+        ));
+        assert_eq!(node.or_set_snapshot().record_count(), MAX_ORSET_ENTRIES);
+        node.remove_or_set("e_0");
+        assert!(!node.or_set_snapshot().contains(&"e_0".into()));
+        assert!(matches!(
+            node.insert_or_set("full".into()),
+            Err(NodeError::Protocol(_))
+        ));
+
+        let remote_id = PeerIdentity::generate(&mut rand_core::OsRng).peer_id();
+        let mut extra = OrSet::new(remote_id);
+        extra.insert("remote".into());
+        assert!(matches!(
+            node.merge_or_set(extra),
+            Err(NodeError::Protocol(_))
+        ));
+
+        let fresh = loopback_node();
+        let mut big = OrSet::new(remote_id);
+        for i in 0..=MAX_ORSET_ENTRIES {
+            big.insert(format!("b_{i}"));
+        }
+        assert!(matches!(
+            fresh.merge_or_set(big),
+            Err(NodeError::Protocol(_))
+        ));
+        assert!(fresh.or_set_snapshot().elements().is_empty());
+    }
 }
