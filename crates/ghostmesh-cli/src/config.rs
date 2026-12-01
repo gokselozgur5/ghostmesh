@@ -3,6 +3,7 @@ use rand_core::OsRng;
 use std::collections::{BTreeSet, HashSet};
 use std::env;
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 pub fn config_dir() -> Result<PathBuf, String> {
@@ -17,11 +18,19 @@ pub fn config_dir() -> Result<PathBuf, String> {
 
 pub fn load_identity(dir: &Path) -> Result<Option<PeerIdentity>, String> {
     let path = dir.join("identity.key");
-    let hex = match fs::read_to_string(&path) {
-        Ok(hex) => hex,
+    let mut file = match fs::File::open(&path) {
+        Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("read identity: {e}")),
     };
+    let meta = file.metadata().map_err(|e| format!("read identity: {e}"))?;
+    if !meta.is_file() {
+        return Err("read identity: identity.key is not a regular file".to_string());
+    }
+    verify_private_perms(&meta)?;
+    let mut hex = String::new();
+    file.read_to_string(&mut hex)
+        .map_err(|e| format!("read identity: {e}"))?;
     let seed = decode_seed_hex(&hex)?;
     Ok(Some(PeerIdentity::from_seed(&seed)))
 }
@@ -51,10 +60,10 @@ pub fn load_trusted_peers(dir: &Path) -> Result<Option<HashSet<PeerId>>, String>
 pub fn init_identity(dir: &Path, force: bool) -> Result<(PeerId, bool), String> {
     fs::create_dir_all(dir).map_err(|e| format!("create config dir: {e}"))?;
     let key_path = dir.join("identity.key");
-    if key_path.exists() && !force {
-        let hex = fs::read_to_string(&key_path).map_err(|e| format!("read identity: {e}"))?;
-        let seed = decode_seed_hex(&hex)?;
-        return Ok((PeerIdentity::from_seed(&seed).peer_id(), false));
+    if !force {
+        if let Some(existing) = load_identity(dir)? {
+            return Ok((existing.peer_id(), false));
+        }
     }
     let mut rng = OsRng;
     let id = PeerIdentity::generate(&mut rng);
@@ -95,6 +104,23 @@ fn decode_seed_hex(hex: &str) -> Result<[u8; 32], String> {
             .map_err(|e| format!("invalid identity.key hex: {e}"))?;
     }
     Ok(out)
+}
+
+#[cfg(unix)]
+fn verify_private_perms(meta: &fs::Metadata) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 != 0 {
+        return Err(format!(
+            "read identity: insecure permissions {mode:#05o} on identity.key"
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn verify_private_perms(_meta: &fs::Metadata) -> Result<(), String> {
+    Ok(())
 }
 
 #[cfg(unix)]
