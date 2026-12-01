@@ -13,6 +13,14 @@ pub enum DiscoveryError {
     Serialization(#[from] serde_json::Error),
     #[error("identity error: {0}")]
     Identity(#[from] IdentityError),
+    #[error(
+        "beacon timestamp skew exceeded: timestamp={timestamp_ms}ms, now={now_ms}ms, max_skew={max_skew_ms}ms"
+    )]
+    TimestampSkew {
+        timestamp_ms: u64,
+        now_ms: u64,
+        max_skew_ms: u64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -87,6 +95,19 @@ impl DiscoveryBeacon {
         let (len, src_addr) = socket.recv_from(buf)?;
         let beacon = Self::decode(&buf[..len])?;
         Ok((beacon, src_addr))
+    }
+
+    /// Rejects stale or far-future beacons whose timestamp deviates from `now_ms`
+    /// by more than `max_skew_ms`.
+    pub fn verify_within_skew(&self, now_ms: u64, max_skew_ms: u64) -> Result<(), DiscoveryError> {
+        if self.announcement.timestamp_ms.abs_diff(now_ms) > max_skew_ms {
+            return Err(DiscoveryError::TimestampSkew {
+                timestamp_ms: self.announcement.timestamp_ms,
+                now_ms,
+                max_skew_ms,
+            });
+        }
+        Ok(())
     }
 }
 
