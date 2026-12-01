@@ -8,7 +8,7 @@ use ghostmesh_core::{
 };
 use rand_core::OsRng;
 use std::fs;
-use std::io::Write;
+use std::io::{BufReader, Write};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -149,9 +149,10 @@ fn utf8_file_name(path: &Path) -> Result<String, String> {
 
 fn pack_file(path: &Path) -> Result<String, String> {
     let name = utf8_file_name(path)?;
-    let data = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let file = fs::File::open(path).map_err(|e| format!("read {}: {e}", path.display()))?;
     let manifest =
-        ChunkManifest::build(name, &data, 64 * 1024).map_err(|e| format!("build manifest: {e}"))?;
+        ChunkManifest::build_from_reader(name, BufReader::new(file), DEFAULT_CHUNK_SIZE, u64::MAX)
+            .map_err(|e| format!("build manifest: {e}"))?;
     serde_json::to_string_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))
 }
 
