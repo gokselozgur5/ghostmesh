@@ -18,16 +18,24 @@ pub fn config_dir() -> Result<PathBuf, String> {
 
 pub fn load_identity(dir: &Path) -> Result<Option<PeerIdentity>, String> {
     let path = dir.join("identity.key");
-    let mut file = match fs::File::open(&path) {
-        Ok(f) => f,
+    let lmeta = match fs::symlink_metadata(&path) {
+        Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("read identity: {e}")),
     };
-    let meta = file.metadata().map_err(|e| format!("read identity: {e}"))?;
-    if !meta.is_file() {
+    if lmeta.file_type().is_symlink() {
+        return Err("read identity: identity.key must not be a symlink".to_string());
+    }
+    if !lmeta.is_file() {
         return Err("read identity: identity.key is not a regular file".to_string());
     }
-    verify_private_perms(&meta)?;
+    verify_private_perms(&lmeta)?;
+    let mut file = fs::File::open(&path).map_err(|e| format!("read identity: {e}"))?;
+    let fmeta = file.metadata().map_err(|e| format!("read identity: {e}"))?;
+    if !same_file_identity(&lmeta, &fmeta) {
+        return Err("read identity: identity.key changed concurrently".to_string());
+    }
+    verify_private_perms(&fmeta)?;
     let mut hex = String::new();
     file.read_to_string(&mut hex)
         .map_err(|e| format!("read identity: {e}"))?;
@@ -121,6 +129,17 @@ fn verify_private_perms(meta: &fs::Metadata) -> Result<(), String> {
 #[cfg(not(unix))]
 fn verify_private_perms(_meta: &fs::Metadata) -> Result<(), String> {
     Ok(())
+}
+
+#[cfg(unix)]
+fn same_file_identity(a: &fs::Metadata, b: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    a.dev() == b.dev() && a.ino() == b.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file_identity(_a: &fs::Metadata, _b: &fs::Metadata) -> bool {
+    true
 }
 
 #[cfg(unix)]
