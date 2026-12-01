@@ -386,11 +386,12 @@ fn test_lww_sync_filters_known_entries_incrementally() {
     let known = LwwDigest::from([("known_hi".into(), ts_old)]);
     let req = serde_json::to_vec(&NodeMessage::SyncLwwRequest { known }).unwrap();
     enc.send_encrypted(&req).unwrap();
-    let NodeMessage::SyncLwwResponse { delta } =
+    let NodeMessage::SyncLwwResponse { delta, has_more } =
         serde_json::from_slice(&enc.recv_encrypted().unwrap()).unwrap()
     else {
         panic!("expected SyncLwwResponse");
     };
+    assert!(!has_more);
     assert_eq!(delta.entries().len(), 1);
     assert_eq!(delta.get(&"only_new".to_string()).unwrap(), "delta");
 }
