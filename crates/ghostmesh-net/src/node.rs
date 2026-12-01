@@ -206,6 +206,7 @@ impl MeshNode {
     fn start_accept_loop(&self, listener: TcpListener) -> JoinHandle<()> {
         let identity = Arc::clone(&self.identity);
         let state = self.session_state();
+        let trusted_peers = Arc::clone(&self.trusted_peers);
         let active_peers = Arc::clone(&self.active_peers);
         let shutdown = Arc::clone(&self.shutdown);
 
@@ -225,6 +226,7 @@ impl MeshNode {
                             stream,
                             Arc::clone(&identity),
                             state.clone(),
+                            Arc::clone(&trusted_peers),
                             guard,
                         );
                     }
@@ -241,12 +243,19 @@ impl MeshNode {
         stream: TcpStream,
         identity: Arc<PeerIdentity>,
         state: SessionState,
+        trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
         slot_guard: PeerSlotGuard,
     ) {
         std::thread::spawn(move || {
             let _guard = slot_guard;
             let mut rng = rand_core::OsRng;
-            if let Ok(mut enc) = crate::handshake::server_handshake(stream, &identity, &mut rng) {
+            let allowed = trusted_peers.lock().unwrap().clone();
+            if let Ok(mut enc) = crate::handshake::server_handshake_with_allowlist(
+                stream,
+                &identity,
+                &mut rng,
+                allowed.as_ref(),
+            ) {
                 let _ = Self::handle_peer_session(&mut enc, state);
             }
         });
@@ -347,16 +356,26 @@ impl MeshNode {
         Ok(())
     }
 
+    fn map_handshake_err(err: HandshakeError) -> NodeError {
+        match err {
+            HandshakeError::UntrustedPeer(id) => NodeError::UntrustedPeer(id),
+            other => NodeError::Handshake(other),
+        }
+    }
+
     fn connect_peer(&self, peer_addr: SocketAddr) -> Result<EncryptedStream, NodeError> {
         let stream = TcpStream::connect_timeout(&peer_addr, IO_TIMEOUT)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
         let mut rng = rand_core::OsRng;
-        Ok(crate::handshake::client_handshake(
+        let allowed = self.trusted_peers();
+        crate::handshake::client_handshake_with_allowlist(
             stream,
             &self.identity,
             &mut rng,
-        )?)
+            allowed.as_ref(),
+        )
+        .map_err(Self::map_handshake_err)
     }
 
     pub fn sync_lww_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
