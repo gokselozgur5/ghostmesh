@@ -50,3 +50,34 @@ fn test_mutated_tcp_port_fails_decode() {
     let result = DiscoveryBeacon::decode(&tampered);
     assert!(result.is_err(), "tampered tcp_port must fail verification");
 }
+
+#[test]
+fn test_beacon_verify_within_skew_accepts_bounds_and_rejects_stale_or_future() {
+    let mut rng = rand_core::OsRng;
+    let identity = PeerIdentity::generate(&mut rng);
+    let beacon = DiscoveryBeacon::new(&identity, 7000, 10_000);
+
+    assert!(beacon.verify_within_skew(10_000, 500).is_ok());
+    assert!(beacon.verify_within_skew(10_500, 500).is_ok());
+    assert!(beacon.verify_within_skew(9_500, 500).is_ok());
+
+    let stale = beacon.verify_within_skew(10_501, 500).unwrap_err();
+    assert!(matches!(
+        stale,
+        DiscoveryError::TimestampSkew {
+            timestamp_ms: 10_000,
+            now_ms: 10_501,
+            max_skew_ms: 500
+        }
+    ));
+
+    let future = beacon.verify_within_skew(9_499, 500).unwrap_err();
+    assert!(matches!(
+        future,
+        DiscoveryError::TimestampSkew {
+            timestamp_ms: 10_000,
+            now_ms: 9_499,
+            max_skew_ms: 500
+        }
+    ));
+}
