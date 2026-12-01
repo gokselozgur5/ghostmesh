@@ -1,5 +1,6 @@
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_net::handshake::*;
+use std::collections::HashSet;
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 
@@ -93,4 +94,38 @@ fn test_uks_mitm_identity_substitution_rejected() {
     drop(mallory_stream);
     let server_res = server_handle.join().unwrap();
     assert!(server_res.is_err());
+}
+
+#[test]
+fn test_allowlist_handshake_accepts_and_rejects() {
+    let mut rng = rand_core::OsRng;
+    let alice = PeerIdentity::generate(&mut rng);
+    let bob = PeerIdentity::generate(&mut rng);
+    let eve = PeerIdentity::generate(&mut rng);
+    let (alice_id, bob_id, eve_id) = (alice.peer_id(), bob.peer_id(), eve.peer_id());
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = thread::spawn(move || {
+        let mut r = rand_core::OsRng;
+        let allow = HashSet::from([alice_id]);
+        let (s1, _) = listener.accept().unwrap();
+        assert!(server_handshake_with_allowlist(s1, &bob, &mut r, Some(&allow)).is_ok());
+        let (s2, _) = listener.accept().unwrap();
+        let rej = server_handshake_with_allowlist(s2, &bob, &mut r, Some(&allow));
+        assert!(matches!(rej, Err(HandshakeError::UntrustedPeer(p)) if p == eve_id));
+        let (s3, _) = listener.accept().unwrap();
+        let _ = server_handshake_with_allowlist(s3, &bob, &mut r, None);
+    });
+
+    let bob_only = HashSet::from([bob_id]);
+    let s1 = TcpStream::connect(addr).unwrap();
+    assert!(client_handshake_with_allowlist(s1, &alice, &mut rng, Some(&bob_only)).is_ok());
+    let s2 = TcpStream::connect(addr).unwrap();
+    assert!(client_handshake_with_allowlist(s2, &eve, &mut rng, None).is_err());
+    let s3 = TcpStream::connect(addr).unwrap();
+    let empty = HashSet::new();
+    let cli_rej = client_handshake_with_allowlist(s3, &alice, &mut rng, Some(&empty));
+    assert!(matches!(cli_rej, Err(HandshakeError::UntrustedPeer(p)) if p == bob_id));
+    srv.join().unwrap();
 }
