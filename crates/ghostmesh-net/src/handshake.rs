@@ -1,6 +1,7 @@
 use ed25519_dalek::{Signature, Verifier, VerifyingKey, PUBLIC_KEY_LENGTH, SIGNATURE_LENGTH};
 use ghostmesh_core::identity::{IdentityError, PeerId, PeerIdentity};
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use thiserror::Error;
 use x25519_dalek::PublicKey as X25519PublicKey;
 
@@ -21,6 +22,20 @@ pub enum HandshakeError {
     PeerIdMismatch,
     #[error("signature verification failed")]
     InvalidSignature,
+    #[error("untrusted peer: {0}")]
+    UntrustedPeer(PeerId),
+}
+
+fn ensure_peer_allowed(
+    peer_id: PeerId,
+    allowed: Option<&HashSet<PeerId>>,
+) -> Result<(), HandshakeError> {
+    if let Some(peers) = allowed {
+        if !peers.contains(&peer_id) {
+            return Err(HandshakeError::UntrustedPeer(peer_id));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -154,9 +169,18 @@ impl EncryptedStream {
 }
 
 pub fn client_handshake<R: rand_core::RngCore + rand_core::CryptoRng>(
+    stream: TcpStream,
+    identity: &PeerIdentity,
+    csprng: &mut R,
+) -> Result<EncryptedStream, HandshakeError> {
+    client_handshake_with_allowlist(stream, identity, csprng, None)
+}
+
+pub fn client_handshake_with_allowlist<R: rand_core::RngCore + rand_core::CryptoRng>(
     mut stream: TcpStream,
     identity: &PeerIdentity,
     csprng: &mut R,
+    allowed: Option<&HashSet<PeerId>>,
 ) -> Result<EncryptedStream, HandshakeError> {
     let kx = KeyExchange::new(csprng);
     let my_hello = HandshakeHello::new(identity, kx.public_key(), INITIATOR_ROLE);
@@ -175,6 +199,7 @@ pub fn client_handshake<R: rand_core::RngCore + rand_core::CryptoRng>(
     transcript.extend_from_slice(&peer_hello.ephemeral_public);
 
     let peer_kx_pub = peer_hello.verify_server(&transcript)?;
+    ensure_peer_allowed(peer_hello.peer_id, allowed)?;
 
     let (mut tx_cipher, rx_cipher) =
         kx.derive_session_keys_with_transcript(&peer_kx_pub, true, &transcript)?;
@@ -194,13 +219,23 @@ pub fn client_handshake<R: rand_core::RngCore + rand_core::CryptoRng>(
 }
 
 pub fn server_handshake<R: rand_core::RngCore + rand_core::CryptoRng>(
+    stream: TcpStream,
+    identity: &PeerIdentity,
+    csprng: &mut R,
+) -> Result<EncryptedStream, HandshakeError> {
+    server_handshake_with_allowlist(stream, identity, csprng, None)
+}
+
+pub fn server_handshake_with_allowlist<R: rand_core::RngCore + rand_core::CryptoRng>(
     mut stream: TcpStream,
     identity: &PeerIdentity,
     csprng: &mut R,
+    allowed: Option<&HashSet<PeerId>>,
 ) -> Result<EncryptedStream, HandshakeError> {
     let peer_bytes = crate::wire::read_frame(&mut stream)?;
     let peer_hello: HandshakeHello = serde_json::from_slice(&peer_bytes)?;
     let peer_kx_pub = peer_hello.verify(INITIATOR_ROLE)?;
+    ensure_peer_allowed(peer_hello.peer_id, allowed)?;
 
     let kx = KeyExchange::new(csprng);
     let mut transcript = Vec::with_capacity(160);
