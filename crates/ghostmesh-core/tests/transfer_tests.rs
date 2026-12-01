@@ -128,3 +128,21 @@ fn build_from_reader_matches_build_across_chunk_layouts() {
         assert_eq!(dripped, expected);
     }
 }
+
+#[test]
+fn build_from_reader_large_chunks_and_exact_limit_succeed() {
+    let payload: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 251) as u8).collect();
+    let chunk_size = 128 * 1024;
+    let expected = ChunkManifest::build("large.bin".into(), &payload, chunk_size).unwrap();
+    let streamed = ChunkManifest::build_from_reader(
+        "large.bin",
+        Cursor::new(&payload),
+        chunk_size,
+        payload.len() as u64,
+    )
+    .unwrap();
+    assert_eq!(streamed, expected);
+
+    let empty = ChunkManifest::build_from_reader("empty.bin", Cursor::new(b""), 64, 0).unwrap();
+    assert_eq!(empty.total_size, 0);
+}
