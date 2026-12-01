@@ -282,7 +282,7 @@ mod tests {
     use super::*;
     use crate::monitor::render::render_frame;
     use ghostmesh_core::identity::PeerIdentity;
-    use ghostmesh_core::transfer::{ChunkManifest, TransferState};
+    use ghostmesh_core::transfer::ChunkManifest;
     use ghostmesh_net::handshake::{client_handshake, EncryptedStream};
     use ghostmesh_net::node::NodeMessage;
     use rand_core::OsRng;
@@ -401,20 +401,20 @@ mod tests {
         let mut rng = OsRng;
         let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
         let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
-        let peer_c = PeerIdentity::generate(&mut rng).peer_id();
         let raw = vec![0xABu8; 80 * 1024];
         let manifest = ChunkManifest::build("payload.bin".into(), &raw, 64 * 1024).unwrap();
         let expected_prefix = blake3::Hash::from(manifest.root_hash).to_hex()[..8].to_string();
 
-        let key = (peer_c, "payload.bin".into());
-        node_a
-            .transfer_states
-            .lock()
-            .unwrap()
-            .insert(key.clone(), TransferState::new(manifest).unwrap());
+        let partial = open_partial_transfer(node_a.local_addr(), manifest, None);
         let st_active = MonitorState::from_live_node(&node_a, 1, 1);
         assert_eq!(st_active.transfers[0].root_hash_prefix, expected_prefix);
-        node_a.transfer_states.lock().unwrap().remove(&key);
+        drop(partial);
+        for _ in 0..40 {
+            if node_a.active_transfer_snapshots().is_empty() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
 
         node_b
             .send_file_to(node_a.local_addr(), "payload.bin", &raw)
@@ -429,7 +429,6 @@ mod tests {
         let mut rng = OsRng;
         let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
         let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
-        let peer_c = PeerIdentity::generate(&mut rng).peer_id();
         let raw = vec![0xCDu8; 80 * 1024];
         let man = ChunkManifest::build("shared.bin".into(), &raw, 64 * 1024).unwrap();
         let zero = ChunkManifest::build("empty.bin".into(), &[], 64 * 1024).unwrap();
@@ -440,10 +439,7 @@ mod tests {
         node_b
             .send_file_to(node_a.local_addr(), "empty.bin", &[])
             .unwrap();
-        node_a.transfer_states.lock().unwrap().insert(
-            (peer_c, "shared.bin".into()),
-            TransferState::new(man).unwrap(),
-        );
+        let _active = open_partial_transfer(node_a.local_addr(), man, None);
 
         let st = MonitorState::from_live_node(&node_a, 3, 3);
         assert_eq!(st.nodes[0].status, NodeStatus::Syncing);
