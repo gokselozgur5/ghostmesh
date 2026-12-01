@@ -494,29 +494,21 @@ impl MeshNode {
                         if shutdown.load(Ordering::SeqCst) {
                             break;
                         }
-                        if active_peers.load(Ordering::SeqCst) >= MAX_CONCURRENT_PEERS {
-                            continue;
-                        }
-                        active_peers.fetch_add(1, Ordering::SeqCst);
-                        let _ = stream.set_nonblocking(false);
-                        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-                        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-                        next_id += 1;
-                        let dup = stream.try_clone().ok();
-                        let guard = WorkerGuard {
-                            id: next_id,
-                            slots: Arc::clone(&active_peers),
-                            workers: Arc::clone(&workers),
-                        };
-                        let mut map = workers.lock().unwrap();
-                        let h = Self::spawn_peer_worker(
+                        Self::dispatch_accepted_stream(
                             stream,
-                            Arc::clone(&identity),
-                            state.clone(),
-                            Arc::clone(&trusted_peers),
-                            guard,
+                            &mut next_id,
+                            &active_peers,
+                            &workers,
+                            &mut |s, g| {
+                                Self::spawn_peer_worker(
+                                    s,
+                                    Arc::clone(&identity),
+                                    state.clone(),
+                                    Arc::clone(&trusted_peers),
+                                    g,
+                                )
+                            },
                         );
-                        map.insert(next_id, (dup, h));
                     }
                     Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
                         std::thread::sleep(Duration::from_millis(15));
@@ -525,6 +517,32 @@ impl MeshNode {
                 }
             }
         })
+    }
+
+    fn dispatch_accepted_stream(
+        stream: TcpStream,
+        next_id: &mut u64,
+        active_peers: &Arc<AtomicUsize>,
+        workers: &Arc<Mutex<HashMap<u64, WorkerEntry>>>,
+        spawn_worker: &mut impl FnMut(TcpStream, WorkerGuard) -> JoinHandle<()>,
+    ) {
+        if active_peers.load(Ordering::SeqCst) >= MAX_CONCURRENT_PEERS {
+            return;
+        }
+        active_peers.fetch_add(1, Ordering::SeqCst);
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+        *next_id += 1;
+        let dup = stream.try_clone().ok();
+        let guard = WorkerGuard {
+            id: *next_id,
+            slots: Arc::clone(active_peers),
+            workers: Arc::clone(workers),
+        };
+        let mut map = workers.lock().unwrap();
+        let h = spawn_worker(stream, guard);
+        map.insert(*next_id, (dup, h));
     }
 
     fn spawn_peer_worker(
