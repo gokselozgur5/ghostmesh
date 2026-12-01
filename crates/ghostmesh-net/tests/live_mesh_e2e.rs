@@ -203,3 +203,31 @@ fn test_trusted_allowlist_accepts_trusted_and_rejects_untrusted() {
     let out_err = node_a.sync_lww_with(eve.local_addr()).unwrap_err();
     assert!(matches!(out_err, NodeError::UntrustedPeer(p) if p == pid_eve));
 }
+
+#[test]
+fn test_set_trusted_peers_updates_allowlist_dynamically() {
+    let mut rng = rand_core::OsRng;
+    let node_a = MeshNode::bind_with_trusted(
+        PeerIdentity::generate(&mut rng),
+        "127.0.0.1:0",
+        Some(HashSet::new()),
+    )
+    .unwrap();
+    let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+
+    assert!(node_b
+        .send_file_to(node_a.local_addr(), "a.txt", b"hi")
+        .is_err());
+
+    node_a.set_trusted_peers(Some(HashSet::from([node_b.peer_id()])));
+    node_b
+        .send_file_to(node_a.local_addr(), "a.txt", b"hi")
+        .unwrap();
+    assert_eq!(
+        node_a.completed_files.lock().unwrap().get("a.txt").unwrap(),
+        b"hi"
+    );
+
+    node_a.set_trusted_peers(None);
+    assert!(node_a.trusted_peers().is_none());
+}
