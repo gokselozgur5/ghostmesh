@@ -384,7 +384,11 @@ fn test_lww_sync_filters_known_entries_incrementally() {
     let stream = TcpStream::connect(node_b.local_addr()).unwrap();
     let mut enc = client_handshake(stream, &probe_id, &mut rng).unwrap();
     let known = LwwDigest::from([("known_hi".into(), ts_old)]);
-    let req = serde_json::to_vec(&NodeMessage::SyncLwwRequest { known }).unwrap();
+    let req = serde_json::to_vec(&NodeMessage::SyncLwwRequest {
+        known,
+        has_more: false,
+    })
+    .unwrap();
     enc.send_encrypted(&req).unwrap();
     let NodeMessage::SyncLwwResponse { delta, has_more } =
         serde_json::from_slice(&enc.recv_encrypted().unwrap()).unwrap()

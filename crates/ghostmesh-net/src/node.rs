@@ -42,6 +42,8 @@ pub enum NodeError {
 pub enum NodeMessage {
     SyncLwwRequest {
         known: LwwDigest,
+        #[serde(default)]
+        has_more: bool,
     },
     SyncLwwResponse {
         delta: LwwMap<String, String>,
@@ -238,6 +240,19 @@ where
         batches.push(cur);
     }
     Ok(batches)
+}
+
+fn split_lww_digest_batches(
+    digest: &LwwDigest,
+    max_bytes: usize,
+) -> Result<Vec<LwwDigest>, NodeError> {
+    batch_entries(
+        digest.iter().map(|(k, &ts)| (k.clone(), ts)),
+        max_bytes,
+        |b: &mut LwwDigest, k, ts| {
+            b.insert(k, ts);
+        },
+    )
 }
 
 fn split_lww_map_batches(
@@ -510,6 +525,7 @@ impl MeshNode {
             names: HashSet::new(),
             states: Arc::clone(&transfer_states),
         };
+        let mut pending_lww_known: Option<(LwwDigest, usize)> = None;
         while !shutdown.load(Ordering::SeqCst) {
             let Ok(plaintext) = enc.recv_encrypted() else {
                 break;
@@ -518,10 +534,31 @@ impl MeshNode {
                 break;
             }
             let msg: NodeMessage = serde_json::from_slice(&plaintext)?;
+            if pending_lww_known.is_some() && !matches!(msg, NodeMessage::SyncLwwRequest { .. }) {
+                return Err(NodeError::Protocol(
+                    "expected SyncLwwRequest continuation".into(),
+                ));
+            }
             match msg {
-                NodeMessage::SyncLwwRequest { known } => {
-                    record_peer_digest(&peer_digests, remote_peer, &known);
-                    let delta = lww_delta_against(&lww_map.lock().unwrap(), &known);
+                NodeMessage::SyncLwwRequest { known, has_more } => {
+                    if known.is_empty() && has_more {
+                        return Err(NodeError::Protocol("empty SyncLwwRequest batch".into()));
+                    }
+                    let (mut acc, mut bytes) = pending_lww_known.take().unwrap_or_default();
+                    bytes += json_byte_len(&known)?;
+                    if bytes > MAX_CRDT_SYNC_BYTES {
+                        return Err(NodeError::Protocol("oversized LWW digest payload".into()));
+                    }
+                    for (k, ts) in known {
+                        acc.entry(k).and_modify(|c| *c = (*c).max(ts)).or_insert(ts);
+                    }
+                    if has_more {
+                        pending_lww_known = Some((acc, bytes));
+                        send_msg(enc, &NodeMessage::Ack)?;
+                        continue;
+                    }
+                    record_peer_digest(&peer_digests, remote_peer, &acc);
+                    let delta = lww_delta_against(&lww_map.lock().unwrap(), &acc);
                     let batches = split_lww_map_batches(&delta, MAX_SYNC_BATCH_BYTES)?;
                     let total = batches.len();
                     for (idx, batch) in batches.into_iter().enumerate() {
@@ -633,7 +670,21 @@ impl MeshNode {
         let mut enc = self.connect_peer(peer_addr)?;
         let peer = enc.remote_peer();
         let known = lww_summary(&self.lww_map.lock().unwrap());
-        send_msg(&mut enc, &NodeMessage::SyncLwwRequest { known })?;
+        let known_batches = split_lww_digest_batches(&known, MAX_SYNC_BATCH_BYTES)?;
+        let req_total = known_batches.len();
+        for (idx, batch) in known_batches.into_iter().enumerate() {
+            let has_more = idx + 1 < req_total;
+            send_msg(
+                &mut enc,
+                &NodeMessage::SyncLwwRequest {
+                    known: batch,
+                    has_more,
+                },
+            )?;
+            if has_more {
+                expect_ack(&mut enc)?;
+            }
+        }
         let mut delta = LwwMap::new();
         let mut pulled_bytes = 0usize;
         loop {
