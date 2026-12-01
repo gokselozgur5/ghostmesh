@@ -1,5 +1,6 @@
 use ghostmesh_core::crdt::{HlcTimestamp, LwwMap, OrSet};
 use ghostmesh_core::identity::PeerId;
+use serde::de::{self, value::SeqDeserializer, Deserialize, IntoDeserializer, Visitor};
 
 #[test]
 fn hlc_causality_and_ordering() {
@@ -115,4 +116,53 @@ fn or_set_merge_does_not_adopt_foreign_next_seq() {
     // set_a should have local sequence 1, not 11
     assert_eq!(tag.peer_id, p1);
     assert_eq!(tag.seq, 1);
+}
+
+enum DeVal {
+    U64(u64),
+    Seq(Vec<DeVal>),
+}
+
+impl<'de> IntoDeserializer<'de, de::value::Error> for DeVal {
+    type Deserializer = Self;
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+impl<'de> de::Deserializer<'de> for DeVal {
+    type Error = de::value::Error;
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        match self {
+            DeVal::U64(v) => visitor.visit_u64(v),
+            DeVal::Seq(v) => visitor.visit_seq(SeqDeserializer::new(v.into_iter())),
+        }
+    }
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_newtype_struct(self)
+    }
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
+        option unit unit_struct seq tuple tuple_struct map struct enum identifier ignored_any
+    }
+}
+
+#[test]
+fn or_set_merge_rejects_remote_u64_max_next_seq_poisoning() {
+    let mut local = OrSet::new(PeerId([1u8; 32]));
+    let peer = |b| DeVal::Seq((0..32).map(|_| DeVal::U64(b)).collect());
+    let tag = DeVal::Seq(vec![peer(1), DeVal::U64(u64::MAX)]);
+    let raw = DeVal::Seq(vec![
+        DeVal::Seq(vec![]),
+        DeVal::Seq(vec![tag]),
+        DeVal::U64(u64::MAX),
+        peer(2),
+    ]);
+    local.merge(OrSet::deserialize(raw).expect("deserialize OrSet"));
+    assert_ne!(local.insert("healthy".to_string()).seq, u64::MAX);
+    assert!(local.contains(&"healthy".to_string()));
 }
