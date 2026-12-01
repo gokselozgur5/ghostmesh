@@ -25,6 +25,7 @@ pub fn print_usage() {
     println!("  keygen                       Generate new Ed25519 peer identity");
     println!("  sim-sync                     Simulate encrypted E2EE CRDT sync session");
     println!("  pack <file>                  Create BLAKE3 chunked manifest for file");
+    println!("  inspect <manifest> [--json]  Validate and summarize chunk manifest");
     println!("  verify <manifest> <source>   Verify file integrity against manifest");
     println!("  live-demo                    Run live encrypted 2-node CRDT + file transfer demo");
     println!("  listen <addr> [--allow-untrusted] [--out-dir <dir>] [--announce <addr>]");
@@ -322,6 +323,18 @@ pub fn inspect_manifest(path: &Path) -> Result<InspectReport, String> {
         chunk_count: manifest.chunks.len(),
         root_hash: blake3::Hash::from(manifest.root_hash).to_hex().to_string(),
     })
+}
+
+pub fn run_inspect(path_str: &str, json: bool) {
+    let r = inspect_manifest(Path::new(path_str)).unwrap_or_else(|e| exit_err("inspect", e));
+    if json {
+        println!("{}", serde_json::to_string_pretty(&r).expect("json"));
+        return;
+    }
+    println!(
+        "file_name: {}\ntotal_size: {}\nchunk_size: {}\nchunk_count: {}\nroot_hash: {}",
+        r.file_name, r.total_size, r.chunk_size, r.chunk_count, r.root_hash
+    );
 }
 
 use ghostmesh_net::discovery::DiscoveryBeacon;

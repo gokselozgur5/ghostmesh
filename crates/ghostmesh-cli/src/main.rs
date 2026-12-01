@@ -36,6 +36,7 @@ fn main() {
             ops::run_sim_sync();
         }
         "pack" => ops::run_pack(expect_one_arg(&args[2..], "ghostmesh pack <file>")),
+        "inspect" => run_inspect_cmd(&args[2..]),
         "verify" => {
             let (m, f) =
                 expect_two_args(&args[2..], "ghostmesh verify <manifest.json> <source_file>");
@@ -216,6 +217,20 @@ fn run_status_cmd(args: &[String]) {
         }
     }
     ops::run_status(json);
+}
+
+fn run_inspect_cmd(args: &[String]) {
+    const USAGE: &str = "ghostmesh inspect <manifest> [--json]";
+    let (mut json, mut manifest) = (false, None);
+    for arg in args {
+        match arg.as_str() {
+            "--json" if !json => json = true,
+            a if a.starts_with('-') || a.is_empty() || manifest.is_some() => usage_exit(USAGE),
+            a => manifest = Some(a),
+        }
+    }
+    let manifest = manifest.unwrap_or_else(|| usage_exit(USAGE));
+    ops::run_inspect(manifest, json);
 }
 
 fn take_allow_untrusted<'a, const N: usize>(
