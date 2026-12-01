@@ -861,3 +861,57 @@ fn test_completed_snapshots_cache_manifest_meta_and_drain() {
     assert_eq!(recv.completed_file_count(), 0);
     assert!(recv.completed_snapshots().is_empty());
 }
+
+#[test]
+fn test_completed_handler_persists_burst_and_allows_concurrent_reads() {
+    use ghostmesh_net::node::CompletedHandler;
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    let mut rng = rand_core::OsRng;
+    let sender = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let saved: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let node_ref: Arc<OnceLock<Arc<MeshNode>>> = Arc::new(OnceLock::new());
+    let (saved_cb, node_cb) = (Arc::clone(&saved), Arc::clone(&node_ref));
+    let handler: CompletedHandler = Arc::new(move |name, bytes| {
+        if let Some(n) = node_cb.get() {
+            assert_eq!(n.completed_file_count(), 0);
+            assert!(n.completed_snapshots().is_empty());
+        }
+        saved_cb
+            .lock()
+            .unwrap()
+            .insert(name.to_string(), bytes.to_vec());
+        Ok(())
+    });
+    let recv = Arc::new(
+        MeshNode::bind_with_completed_handler(
+            PeerIdentity::generate(&mut rng),
+            "127.0.0.1:0",
+            None,
+            handler,
+        )
+        .unwrap(),
+    );
+    let _ = node_ref.set(Arc::clone(&recv));
+
+    let total = MAX_COMPLETED_FILES + 12;
+    let chunked = vec![0x5Au8; 70 * 1024];
+    for i in 0..total {
+        let data: &[u8] = if i == 0 {
+            &chunked
+        } else if i % 2 == 0 {
+            b""
+        } else {
+            b"item"
+        };
+        sender
+            .send_file_to(recv.local_addr(), &format!("b_{i}.bin"), data)
+            .unwrap();
+    }
+    let guard = saved.lock().unwrap();
+    assert_eq!(guard.len(), total);
+    assert_eq!(guard.get("b_0.bin").map(Vec::len), Some(chunked.len()));
+    assert_eq!(guard.get("b_2.bin").map(Vec::len), Some(0));
+    assert_eq!(recv.completed_file_count(), 0);
+}
