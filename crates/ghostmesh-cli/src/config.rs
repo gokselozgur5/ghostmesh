@@ -13,7 +13,10 @@ pub fn config_dir() -> Result<PathBuf, String> {
             return Ok(PathBuf::from(dir));
         }
     }
-    let home = env::var("HOME").map_err(|_| "HOME environment variable is not set".to_string())?;
+    let home = env::var("HOME")
+        .ok()
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "HOME environment variable is not set".to_string())?;
     Ok(PathBuf::from(home).join(".config").join("ghostmesh"))
 }
 
@@ -48,22 +51,38 @@ pub fn load_peer_id(dir: &Path) -> Result<Option<PeerId>, String> {
     load_identity(dir).map(|opt| opt.map(|id| id.peer_id()))
 }
 
-pub fn load_trusted_peers(dir: &Path) -> Result<Option<HashSet<PeerId>>, String> {
-    let path = dir.join("trusted_peers.json");
-    let raw = match fs::read_to_string(&path) {
-        Ok(raw) => raw,
+fn read_trust_store(path: &Path) -> Result<Option<BTreeSet<String>>, String> {
+    let meta = match fs::symlink_metadata(path) {
+        Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(format!("read trust store: {e}")),
     };
-    let entries: BTreeSet<String> =
-        serde_json::from_str(&raw).map_err(|e| format!("parse trust store: {e}"))?;
+    if meta.file_type().is_symlink() {
+        return Err("read trust store: trusted_peers.json must not be a symlink".to_string());
+    }
+    if !meta.is_file() {
+        return Err("read trust store: trusted_peers.json is not a regular file".to_string());
+    }
+    let raw = fs::read_to_string(path).map_err(|e| format!("read trust store: {e}"))?;
+    serde_json::from_str(&raw)
+        .map(Some)
+        .map_err(|e| format!("parse trust store: {e}"))
+}
+
+pub fn load_trusted_peers(dir: &Path) -> Result<HashSet<PeerId>, String> {
+    let path = dir.join("trusted_peers.json");
+    let entries = read_trust_store(&path)?.ok_or_else(|| {
+        format!(
+            "trust store not found at {}: run `ghostmesh trust <peer_id>` or pass --allow-untrusted",
+            path.display()
+        )
+    })?;
     entries
         .iter()
         .map(|hex| {
             PeerId::from_hex(hex).map_err(|e| format!("invalid peer_id in trust store: {e}"))
         })
-        .collect::<Result<HashSet<_>, _>>()
-        .map(Some)
+        .collect()
 }
 
 pub fn init_identity(dir: &Path, force: bool) -> Result<(PeerId, bool), String> {
@@ -85,12 +104,7 @@ pub fn trust_peer(dir: &Path, peer_hex: &str) -> Result<bool, String> {
     let peer_id = PeerId::from_hex(peer_hex).map_err(|e| format!("invalid peer_id: {e}"))?;
     fs::create_dir_all(dir).map_err(|e| format!("create config dir: {e}"))?;
     let path = dir.join("trusted_peers.json");
-    let mut peers: BTreeSet<String> = if path.exists() {
-        let raw = fs::read_to_string(&path).map_err(|e| format!("read trust store: {e}"))?;
-        serde_json::from_str(&raw).map_err(|e| format!("parse trust store: {e}"))?
-    } else {
-        BTreeSet::new()
-    };
+    let mut peers = read_trust_store(&path)?.unwrap_or_default();
     let inserted = peers.insert(peer_id.to_hex());
     let json =
         serde_json::to_string_pretty(&peers).map_err(|e| format!("encode trust store: {e}"))?;
@@ -143,10 +157,14 @@ fn same_file_identity(_a: &fs::Metadata, _b: &fs::Metadata) -> bool {
 }
 
 fn write_identity_atomic(dir: &Path, key_path: &Path, content: &str) -> Result<(), String> {
-    if let Ok(meta) = fs::symlink_metadata(key_path) {
-        if meta.file_type().is_symlink() {
+    match fs::symlink_metadata(key_path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
             return Err("write identity: identity.key must not be a symlink".to_string());
         }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("write identity: {e}"));
+        }
+        _ => {}
     }
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
