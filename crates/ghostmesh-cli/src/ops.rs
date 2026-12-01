@@ -705,4 +705,40 @@ mod tests {
         assert_eq!(beacon.tcp_port, 4242);
         drop(guard);
     }
+
+    #[test]
+    fn verify_reader_handles_empty_oversize_and_large_chunk_streams() {
+        let empty =
+            ChunkManifest::build_from_reader("empty.bin", &b""[..], DEFAULT_CHUNK_SIZE, u64::MAX)
+                .unwrap();
+        assert!(verify_reader(&empty, &b""[..]).is_ok());
+        assert!(verify_reader(&empty, &b"x"[..])
+            .unwrap_err()
+            .contains("size mismatch"));
+
+        let over_64m = 64 * 1024 * 1024 + 1;
+        let mf = ChunkManifest::build_from_reader(
+            "huge.bin",
+            std::io::repeat(0x5A).take(over_64m),
+            DEFAULT_CHUNK_SIZE,
+            u64::MAX,
+        )
+        .unwrap();
+        assert!(verify_reader(&mf, std::io::repeat(0x5A).take(over_64m)).is_ok());
+
+        let wide = ChunkManifest::build_from_reader(
+            "wide.bin",
+            std::io::repeat(0x3C).take(150_000),
+            DEFAULT_CHUNK_SIZE * 2,
+            u64::MAX,
+        )
+        .unwrap();
+        assert!(verify_reader(&wide, std::io::repeat(0x3C).take(150_000)).is_ok());
+        assert!(verify_reader(&wide, std::io::repeat(0x3C).take(149_999))
+            .unwrap_err()
+            .contains("size mismatch"));
+        assert!(verify_reader(&wide, std::io::repeat(0x3C).take(150_001))
+            .unwrap_err()
+            .contains("size mismatch"));
+    }
 }
