@@ -406,3 +406,41 @@ fn test_cli_repro_ignores_extra_args_and_bad_flags() {
     assert_no_panic_fail(&["keygen", "extra"], "Usage:");
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_cli_verify_and_listen_send_edge_errors() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_edge27_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (src, mf, bad) = (
+        base.join("a.bin"),
+        base.join("a.json"),
+        base.join("bad.json"),
+    );
+    std::fs::write(&src, b"payload").unwrap();
+    let pack = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(["pack", src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    std::fs::write(&mf, &pack.stdout).unwrap();
+    std::fs::write(&bad, b"{not json").unwrap();
+
+    let (s, m, b) = (
+        src.to_str().unwrap(),
+        mf.to_str().unwrap(),
+        bad.to_str().unwrap(),
+    );
+    assert_no_panic_fail(&["pack", "."], "pack failed:");
+    assert_no_panic_fail(&["verify", b, s], "parse manifest");
+    std::fs::write(&src, b"pay").unwrap();
+    assert_no_panic_fail(&["verify", m, s], "size mismatch");
+    std::fs::write(&src, b"payload_extra").unwrap();
+    assert_no_panic_fail(&["verify", m, s], "size mismatch");
+    assert_no_panic_fail(&["listen", "not-an-addr"], "listen failed:");
+    let missing = base.join("none.bin");
+    assert_no_panic_fail(
+        &["send", "127.0.0.1:9", missing.to_str().unwrap()],
+        "send failed:",
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}
