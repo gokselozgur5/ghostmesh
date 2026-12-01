@@ -51,6 +51,7 @@ fn main() {
         "tui" | "monitor" => run_tui_cmd(&args[2..]),
         "discover" => run_discover_cmd(&args[2..]),
         "sync" => run_sync_cmd(&args[2..]),
+        "bench" => run_bench_cmd(&args[2..]),
         _ => {
             ops::print_usage();
             std::process::exit(1);
@@ -178,6 +179,26 @@ fn run_sync_cmd(args: &[String]) {
     }
     let dir = dir.unwrap_or_else(|| usage_exit(USAGE));
     ops::run_sync_with_options(dir, json, push, allow);
+}
+
+fn run_bench_cmd(args: &[String]) {
+    const USAGE: &str = "ghostmesh bench [--bytes N] [--json]";
+    let (mut json, mut bytes, mut i) = (false, None, 0);
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" if !json => json = true,
+            "--bytes" if bytes.is_none() => {
+                let n = parse_u64_flag(args, &mut i, USAGE);
+                if !(1..=ops::MAX_BENCH_BYTES as u64).contains(&n) {
+                    usage_exit(USAGE);
+                }
+                bytes = Some(n as usize);
+            }
+            _ => usage_exit(USAGE),
+        }
+        i += 1;
+    }
+    ops::run_bench(bytes.unwrap_or(ops::DEFAULT_BENCH_BYTES), json);
 }
 
 fn take_allow_untrusted<'a, const N: usize>(
