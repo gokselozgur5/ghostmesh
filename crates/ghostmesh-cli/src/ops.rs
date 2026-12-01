@@ -257,40 +257,31 @@ fn bind_configured_node(bind_addr: &str) -> Result<MeshNode, String> {
 }
 
 pub fn run_listen(addr_str: &str) {
-    let node = bind_configured_node(addr_str).unwrap_or_else(|e| {
-        eprintln!("listen failed: {e}");
-        std::process::exit(1);
-    });
+    let node = bind_configured_node(addr_str).unwrap_or_else(|e| exit_err("listen", e));
     println!("Listening on {}", node.local_addr());
     println!("Node PeerId: {}", node.peer_id());
     println!("Node is active. Waiting for incoming connections...");
     std::thread::park();
 }
 
-pub fn run_send(addr_str: &str, file_path: &str) {
+fn send_file(addr_str: &str, path: &Path) -> Result<(std::net::SocketAddr, String, usize), String> {
+    let name = utf8_file_name(path)?;
     let addr = addr_str
         .to_socket_addrs()
-        .expect("invalid addr")
+        .map_err(|e| format!("invalid addr '{addr_str}': {e}"))?
         .next()
-        .expect("resolve addr");
-    let node = bind_configured_node("127.0.0.1:0").unwrap_or_else(|e| {
-        eprintln!("send failed: {e}");
-        std::process::exit(1);
-    });
-    let path = Path::new(file_path);
-    let bytes = fs::read(path).expect("read file");
-    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+        .ok_or_else(|| format!("resolve addr '{addr_str}'"))?;
+    let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let node = bind_configured_node("127.0.0.1:0")?;
+    node.send_file_to(addr, &name, &bytes)
+        .map_err(|e| e.to_string())?;
+    Ok((addr, name, bytes.len()))
+}
 
-    if let Err(e) = node.send_file_to(addr, name, &bytes) {
-        eprintln!("send failed: {e}");
-        std::process::exit(1);
-    }
-    println!(
-        "Successfully sent {} ({} bytes) to {}",
-        name,
-        bytes.len(),
-        addr
-    );
+pub fn run_send(addr_str: &str, file_path: &str) {
+    let (addr, name, len) =
+        send_file(addr_str, Path::new(file_path)).unwrap_or_else(|e| exit_err("send", e));
+    println!("Successfully sent {name} ({len} bytes) to {addr}");
 }
 
 #[derive(serde::Serialize)]
