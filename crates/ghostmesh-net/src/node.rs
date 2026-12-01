@@ -522,11 +522,22 @@ impl MeshNode {
                 NodeMessage::SyncLwwRequest { known } => {
                     record_peer_digest(&peer_digests, remote_peer, &known);
                     let delta = lww_delta_against(&lww_map.lock().unwrap(), &known);
-                    let resp = NodeMessage::SyncLwwResponse {
-                        delta,
-                        has_more: false,
-                    };
-                    send_msg(enc, &resp)?;
+                    let batches = split_lww_map_batches(&delta, MAX_SYNC_BATCH_BYTES)?;
+                    let total = batches.len();
+                    for (idx, batch) in batches.into_iter().enumerate() {
+                        if shutdown.load(Ordering::SeqCst) {
+                            return Ok(());
+                        }
+                        let has_more = idx + 1 < total;
+                        let resp = NodeMessage::SyncLwwResponse {
+                            delta: batch,
+                            has_more,
+                        };
+                        send_msg(enc, &resp)?;
+                        if has_more {
+                            expect_ack(enc)?;
+                        }
+                    }
                 }
                 NodeMessage::SyncLwwResponse { delta, .. } => {
                     let summary = lww_summary(&delta);
@@ -623,10 +634,26 @@ impl MeshNode {
         let peer = enc.remote_peer();
         let known = lww_summary(&self.lww_map.lock().unwrap());
         send_msg(&mut enc, &NodeMessage::SyncLwwRequest { known })?;
-        let delta = match recv_msg(&mut enc)? {
-            NodeMessage::SyncLwwResponse { delta, .. } => delta,
-            _ => return Err(NodeError::Protocol("expected SyncLwwResponse".into())),
-        };
+        let mut delta = LwwMap::new();
+        let mut pulled_bytes = 0usize;
+        loop {
+            let (batch, has_more) = match recv_msg(&mut enc)? {
+                NodeMessage::SyncLwwResponse { delta, has_more } => (delta, has_more),
+                _ => return Err(NodeError::Protocol("expected SyncLwwResponse".into())),
+            };
+            if batch.entries().is_empty() && has_more {
+                return Err(NodeError::Protocol("empty SyncLwwResponse batch".into()));
+            }
+            pulled_bytes += json_byte_len(&batch)?;
+            if pulled_bytes > MAX_CRDT_SYNC_BYTES {
+                return Err(NodeError::Protocol("oversized LWW sync payload".into()));
+            }
+            delta.merge(batch);
+            if !has_more {
+                break;
+            }
+            send_msg(&mut enc, &NodeMessage::Ack)?;
+        }
         record_peer_digest(&self.peer_lww_digests, peer, &lww_summary(&delta));
         let peer_known = peer_digest(&self.peer_lww_digests, peer);
         let my_delta = {
