@@ -134,3 +134,43 @@ fn announcement_window_rejects_expired_and_future_skewed() {
         })
     );
 }
+
+#[test]
+fn announcement_window_rejects_tampered_before_window_check() {
+    let identity = PeerIdentity::from_seed(&[24u8; 32]);
+    let now_ms = 1_700_000_000_000u64;
+
+    let mut bad_sig = PeerAnnouncement::new(&identity, now_ms);
+    bad_sig.signature[0] ^= 0xff;
+    assert_eq!(
+        bad_sig.verify_within_window(now_ms, 30_000, 5_000),
+        Err(AnnouncementError::Identity(
+            IdentityError::SignatureVerificationFailed
+        ))
+    );
+
+    let mut bad_ts = PeerAnnouncement::new(&identity, now_ms - 60_000);
+    bad_ts.timestamp_ms = now_ms;
+    assert_eq!(
+        bad_ts.verify_within_window(now_ms, 30_000, 5_000),
+        Err(AnnouncementError::Identity(
+            IdentityError::SignatureVerificationFailed
+        ))
+    );
+
+    let mut expired_tampered = PeerAnnouncement::new(&identity, now_ms - 60_000);
+    expired_tampered.signature[0] ^= 0xff;
+    assert_eq!(
+        expired_tampered.verify_within_window(now_ms, 30_000, 5_000),
+        Err(AnnouncementError::Identity(
+            IdentityError::SignatureVerificationFailed
+        ))
+    );
+
+    let mut truncated = PeerAnnouncement::new(&identity, now_ms + 60_000);
+    truncated.signature.pop();
+    assert_eq!(
+        truncated.verify_within_window(now_ms, 30_000, 5_000),
+        Err(AnnouncementError::Identity(IdentityError::InvalidLength))
+    );
+}
