@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Component, Path};
 use thiserror::Error;
 
@@ -74,6 +74,56 @@ impl ChunkManifest {
             root_hasher,
             chunks,
             u64::MAX,
+        )
+    }
+
+    /// Builds a [`ChunkManifest`] by streaming `reader` in bounded chunks without
+    /// buffering the full payload in memory.
+    pub fn build_from_reader<R: Read>(
+        file_name: impl Into<String>,
+        mut reader: R,
+        chunk_size: usize,
+        max_total_bytes: u64,
+    ) -> Result<Self, TransferError> {
+        let file_name = file_name.into();
+        if !is_safe_relative_path(&file_name) {
+            return Err(TransferError::InvalidFileName(file_name));
+        }
+        let chunk_size = normalize_chunk_size(chunk_size);
+        let buf_cap = chunk_size
+            .min(DEFAULT_CHUNK_SIZE)
+            .min(max_total_bytes.saturating_add(1).min(usize::MAX as u64) as usize);
+        let mut buf = vec![0u8; buf_cap];
+        let mut chunks = Vec::new();
+        let mut root_hasher = blake3::Hasher::new();
+        let mut total_size: u64 = 0;
+
+        while let Some((len, hash)) = read_next_chunk(
+            &mut reader,
+            &mut buf,
+            chunk_size,
+            &mut total_size,
+            max_total_bytes,
+        )? {
+            record_chunk(
+                &mut chunks,
+                &mut root_hasher,
+                total_size - len as u64,
+                len,
+                hash,
+            );
+            if len < chunk_size {
+                break;
+            }
+        }
+
+        Self::finalize_manifest(
+            file_name,
+            total_size,
+            chunk_size,
+            root_hasher,
+            chunks,
+            max_total_bytes,
         )
     }
 
@@ -183,4 +233,38 @@ fn record_chunk(
         length,
         hash,
     });
+}
+
+fn read_next_chunk<R: Read>(
+    reader: &mut R,
+    buf: &mut [u8],
+    chunk_size: usize,
+    total: &mut u64,
+    limit: u64,
+) -> Result<Option<(usize, [u8; 32])>, TransferError> {
+    let mut hasher = blake3::Hasher::new();
+    let mut len = 0usize;
+    while len < chunk_size {
+        let probe = limit.saturating_sub(*total).saturating_add(1);
+        let cap = buf
+            .len()
+            .min(chunk_size - len)
+            .min(probe.min(usize::MAX as u64) as usize);
+        match reader.read(&mut buf[..cap]) {
+            Ok(0) => break,
+            Ok(n) => {
+                *total = total
+                    .checked_add(n as u64)
+                    .ok_or(TransferError::SizeExceedsLimit(u64::MAX, limit))?;
+                if *total > limit {
+                    return Err(TransferError::SizeExceedsLimit(*total, limit));
+                }
+                hasher.update(&buf[..n]);
+                len += n;
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok((len > 0).then(|| (len, *hasher.finalize().as_bytes())))
 }
