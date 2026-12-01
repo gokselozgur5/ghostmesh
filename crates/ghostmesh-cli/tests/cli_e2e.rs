@@ -963,3 +963,51 @@ fn test_cli_bench_rejects_invalid_flags() {
         );
     }
 }
+
+#[test]
+fn test_cli_status_uninitialized_and_initialized_with_trusted_peers() {
+    let cfg = std::env::temp_dir().join(format!("ghostmesh_status_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cfg);
+
+    let help = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&help.stdout).contains("status [--json]"));
+
+    let uninit_json = run_cfg(&cfg, &["status", "--json"]);
+    assert!(uninit_json.status.success());
+    let u: serde_json::Value = serde_json::from_slice(&uninit_json.stdout).unwrap();
+    assert_eq!(u["config_dir"], cfg.display().to_string());
+    assert_eq!(u["initialized"], false);
+    assert!(u["peer_id"].is_null());
+    assert_eq!(u["trust_configured"], false);
+    assert_eq!(u["trusted_peers"], serde_json::json!([]));
+    assert_eq!(u["trusted_count"], 0);
+
+    let uninit_txt = run_cfg(&cfg, &["status"]);
+    assert!(uninit_txt.status.success());
+    let u_out = String::from_utf8_lossy(&uninit_txt.stdout);
+    assert!(u_out.contains("initialized: false") && u_out.contains("peer_id: uninitialized"));
+    assert!(u_out.contains("trusted_peers: unconfigured (0)"));
+
+    let pid = init_peer(&cfg);
+    let (hi, lo) = ("cc".repeat(32), "aa".repeat(32));
+    assert!(run_cfg(&cfg, &["trust", &hi]).status.success());
+    assert!(run_cfg(&cfg, &["trust", &lo]).status.success());
+
+    let init_json = run_cfg(&cfg, &["status", "--json"]);
+    assert!(init_json.status.success());
+    let j: serde_json::Value = serde_json::from_slice(&init_json.stdout).unwrap();
+    assert_eq!(j["initialized"], true);
+    assert_eq!(j["peer_id"], pid);
+    assert_eq!(j["trust_configured"], true);
+    assert_eq!(j["trusted_peers"], serde_json::json!([lo, hi]));
+    assert_eq!(j["trusted_count"], 2);
+
+    let init_txt = run_cfg(&cfg, &["status"]);
+    assert!(init_txt.status.success());
+    let t_out = String::from_utf8_lossy(&init_txt.stdout);
+    assert!(t_out.contains("initialized: true") && t_out.contains(&format!("peer_id: {pid}")));
+    assert!(t_out.contains("trusted_peers: 2") && t_out.find(&lo) < t_out.find(&hi));
+    let _ = std::fs::remove_dir_all(&cfg);
+}
