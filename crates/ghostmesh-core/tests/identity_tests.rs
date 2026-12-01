@@ -1,5 +1,5 @@
-use ghostmesh_core::announcement::PeerAnnouncement;
 use ghostmesh_core::identity::*;
+use ghostmesh_core::PeerAnnouncement;
 
 #[test]
 fn deterministic_seed_peer_id() {
@@ -52,4 +52,41 @@ fn from_hex_rejects_leading_plus_sign() {
         PeerId::from_hex(&plus_prefixed),
         Err(IdentityError::HexDecode(_))
     ));
+}
+
+#[test]
+fn announcement_window_accepts_valid_and_exact_boundaries() {
+    let identity = PeerIdentity::from_seed(&[21u8; 32]);
+    let now_ms = 1_700_000_000_000u64;
+    let max_age_ms = 30_000u64;
+    let max_skew_ms = 5_000u64;
+
+    let current = PeerAnnouncement::new(&identity, now_ms);
+    assert_eq!(current.verify_within_window(now_ms, 0, 0), Ok(()));
+    assert_eq!(
+        current.verify_within_window(now_ms, max_age_ms, max_skew_ms),
+        Ok(())
+    );
+
+    let past_edge = PeerAnnouncement::new(&identity, now_ms - max_age_ms);
+    assert_eq!(
+        past_edge.verify_within_window(now_ms, max_age_ms, max_skew_ms),
+        Ok(())
+    );
+
+    let future_edge = PeerAnnouncement::new(&identity, now_ms + max_skew_ms);
+    assert_eq!(
+        future_edge.verify_within_window(now_ms, max_age_ms, max_skew_ms),
+        Ok(())
+    );
+}
+
+#[test]
+fn announcement_window_handles_u64_saturation_bounds() {
+    let identity = PeerIdentity::from_seed(&[22u8; 32]);
+    let min_ts = PeerAnnouncement::new(&identity, 0);
+    let max_ts = PeerAnnouncement::new(&identity, u64::MAX);
+
+    assert_eq!(min_ts.verify_within_window(u64::MAX, u64::MAX, 0), Ok(()));
+    assert_eq!(max_ts.verify_within_window(0, 0, u64::MAX), Ok(()));
 }
