@@ -692,20 +692,24 @@ impl MeshNode {
                             Vec::new(),
                             limits,
                         );
-                        send_msg(enc, &NodeMessage::Ack)?;
                     } else {
                         let key = (remote_peer, name.clone());
-                        let mut states = transfer_states.lock().unwrap();
-                        if !transfer_guard.names.contains(&name) && states.contains_key(&key) {
-                            return Err(NodeError::Protocol("transfer already in progress".into()));
+                        let new_state = TransferState::new(manifest)?;
+                        {
+                            let mut states = transfer_states.lock().unwrap();
+                            if !transfer_guard.names.contains(&name) && states.contains_key(&key) {
+                                return Err(NodeError::Protocol(
+                                    "transfer already in progress".into(),
+                                ));
+                            }
+                            if states.len() >= MAX_ACTIVE_TRANSFERS && !states.contains_key(&key) {
+                                return Err(NodeError::TransferCapacityReached);
+                            }
+                            states.insert(key, new_state);
+                            transfer_guard.names.insert(name);
                         }
-                        if states.len() >= MAX_ACTIVE_TRANSFERS && !states.contains_key(&key) {
-                            return Err(NodeError::TransferCapacityReached);
-                        }
-                        states.insert(key, TransferState::new(manifest)?);
-                        transfer_guard.names.insert(name);
-                        send_msg(enc, &NodeMessage::Ack)?;
                     }
+                    send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SendFileChunk {
                     file_name,
