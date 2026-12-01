@@ -85,3 +85,19 @@ impl PartialOrd for HlcTimestamp {
         Some(self.cmp(other))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hlc_tick_and_merge_do_not_wrap_at_u64_max() {
+        let p1 = PeerId([1u8; 32]);
+        let p2 = PeerId([2u8; 32]);
+        let sat = HlcTimestamp::new(u64::MAX, u16::MAX, p1);
+        let ticked = sat.tick(u64::MAX, p1);
+        assert!(ticked >= sat && ticked.logical == u16::MAX);
+        let merged = sat.merge(&HlcTimestamp::new(u64::MAX, u16::MAX, p2), u64::MAX, p1);
+        assert!(merged >= sat && merged.logical == u16::MAX);
+    }
+}

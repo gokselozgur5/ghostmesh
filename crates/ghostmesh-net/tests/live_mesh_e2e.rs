@@ -1163,3 +1163,36 @@ fn test_lww_response_empty_has_more_and_continuation_guards() {
         .unwrap();
     assert!(e2.recv_encrypted().is_err() && node.lww_snapshot().entries().is_empty());
 }
+
+#[test]
+fn test_repro_wire_rejects_poisoned_hlc_timestamps() {
+    let mut rng = rand_core::OsRng;
+    let (node, rogue) = (
+        MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap(),
+        PeerIdentity::generate(&mut rng),
+    );
+    let poisoned = HlcTimestamp::new(u64::MAX, u16::MAX, rogue.peer_id());
+    let dial = || {
+        let s = TcpStream::connect(node.local_addr()).unwrap();
+        client_handshake(s, &rogue, &mut rand_core::OsRng).unwrap()
+    };
+    let mut enc = dial();
+    let req = NodeMessage::SyncLwwRequest {
+        known: LwwDigest::from([("k".into(), poisoned)]),
+        has_more: false,
+    };
+    enc.send_encrypted(&serde_json::to_vec(&req).unwrap())
+        .unwrap();
+    assert!(enc.recv_encrypted().is_err());
+
+    let mut enc = dial();
+    let mut delta = LwwMap::new();
+    delta.set("k".into(), "poison".into(), poisoned);
+    let resp = NodeMessage::SyncLwwResponse {
+        delta,
+        has_more: false,
+    };
+    enc.send_encrypted(&serde_json::to_vec(&resp).unwrap())
+        .unwrap();
+    assert!(enc.recv_encrypted().is_err() && node.lww_snapshot().entries().is_empty());
+}
