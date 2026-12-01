@@ -1,0 +1,44 @@
+use crate::identity::PeerId;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+/// Convergent positive-negative CRDT counter keyed by [`PeerId`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PNCounter {
+    increments: BTreeMap<PeerId, u64>,
+    decrements: BTreeMap<PeerId, u64>,
+}
+
+impl PNCounter {
+    /// Creates a new empty [`PNCounter`] with zero value.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Increments the counter for `peer` by `delta`, saturating at `u64::MAX`.
+    pub fn increment(&mut self, peer: PeerId, delta: u64) {
+        add_saturating(&mut self.increments, peer, delta);
+    }
+
+    /// Decrements the counter for `peer` by `delta`, saturating at `u64::MAX`.
+    pub fn decrement(&mut self, peer: PeerId, delta: u64) {
+        add_saturating(&mut self.decrements, peer, delta);
+    }
+
+    /// Returns the net counter value across all peers using saturating arithmetic.
+    pub fn value(&self) -> i128 {
+        sum_saturating(&self.increments).saturating_sub(sum_saturating(&self.decrements))
+    }
+}
+
+fn add_saturating(map: &mut BTreeMap<PeerId, u64>, peer: PeerId, delta: u64) {
+    if delta > 0 {
+        let entry = map.entry(peer).or_insert(0);
+        *entry = entry.saturating_add(delta);
+    }
+}
+
+fn sum_saturating(map: &BTreeMap<PeerId, u64>) -> i128 {
+    map.values()
+        .fold(0_i128, |acc, &v| acc.saturating_add(i128::from(v)))
+}
