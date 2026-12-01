@@ -250,7 +250,7 @@ pub fn run_verify(manifest_path: &str, file_path: &str) {
 }
 
 use ghostmesh_net::discovery::DiscoveryBeacon;
-use ghostmesh_net::node::{MeshNode, MAX_TRANSFER_BYTES};
+use ghostmesh_net::node::{CompletedHandler, MeshNode, NodeError, MAX_TRANSFER_BYTES};
 
 pub fn run_live_demo() {
     let mut rng = OsRng;
@@ -287,6 +287,14 @@ pub fn run_live_demo() {
 }
 
 fn bind_configured_node(bind_addr: &str, allow_untrusted: bool) -> Result<MeshNode, String> {
+    bind_configured_node_with_handler(bind_addr, allow_untrusted, None)
+}
+
+fn bind_configured_node_with_handler(
+    bind_addr: &str,
+    allow_untrusted: bool,
+    handler: Option<CompletedHandler>,
+) -> Result<MeshNode, String> {
     let dir = crate::config::config_dir()?;
     let mut rng = OsRng;
     let identity =
@@ -296,7 +304,11 @@ fn bind_configured_node(bind_addr: &str, allow_untrusted: bool) -> Result<MeshNo
     } else {
         Some(crate::config::load_trusted_peers(&dir)?)
     };
-    MeshNode::bind_with_trusted(identity, bind_addr, trusted).map_err(|e| format!("bind: {e}"))
+    match handler {
+        Some(cb) => MeshNode::bind_with_completed_handler(identity, bind_addr, trusted, cb),
+        None => MeshNode::bind_with_trusted(identity, bind_addr, trusted),
+    }
+    .map_err(|e| format!("bind: {e}"))
 }
 
 fn prepare_out_dir(dir: &Path) -> Result<PathBuf, String> {
@@ -350,8 +362,18 @@ pub fn run_listen_with_options(
         .map(resolve_announce_addr)
         .transpose()
         .unwrap_or_else(|e| exit_err("listen", e));
-    let node =
-        bind_configured_node(addr_str, allow_untrusted).unwrap_or_else(|e| exit_err("listen", e));
+    let handler: Option<CompletedHandler> = out_root.map(|root| {
+        Arc::new(move |name: &str, bytes: &[u8]| {
+            persist_out_file(&root, name, bytes)
+                .map(|_| ())
+                .map_err(|e| {
+                    eprintln!("listen out-dir skipped '{name}': {e}");
+                    NodeError::Protocol(e)
+                })
+        }) as CompletedHandler
+    });
+    let node = bind_configured_node_with_handler(addr_str, allow_untrusted, handler)
+        .unwrap_or_else(|e| exit_err("listen", e));
     let _announce = announce_target
         .map(|t| {
             spawn_announce_loop(
@@ -366,12 +388,6 @@ pub fn run_listen_with_options(
     println!("Listening on {}", node.local_addr());
     println!("Node PeerId: {}", node.peer_id());
     println!("Node is active. Waiting for incoming connections...");
-    if let Some(root) = out_root {
-        loop {
-            flush_completed_files(&node, &root);
-            std::thread::sleep(Duration::from_millis(25));
-        }
-    }
     std::thread::park();
 }
 
@@ -443,15 +459,6 @@ fn spawn_announce_loop(
         stop,
         handle: Some(handle),
     })
-}
-
-fn flush_completed_files(node: &MeshNode, out_root: &Path) {
-    let pending = node.drain_completed_files();
-    for (name, bytes) in pending {
-        if let Err(e) = persist_out_file(out_root, &name, &bytes) {
-            eprintln!("listen out-dir skipped '{name}': {e}");
-        }
-    }
 }
 
 fn validate_rel_parts(raw: &str) -> Result<Vec<String>, String> {
