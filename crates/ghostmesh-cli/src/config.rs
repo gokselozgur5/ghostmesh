@@ -1,6 +1,6 @@
 use ghostmesh_core::identity::{PeerId, PeerIdentity};
 use rand_core::OsRng;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -15,10 +15,35 @@ pub fn config_dir() -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join(".config").join("ghostmesh"))
 }
 
+pub fn load_identity(dir: &Path) -> Result<Option<PeerIdentity>, String> {
+    let path = dir.join("identity.key");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let hex = fs::read_to_string(&path).map_err(|e| format!("read identity: {e}"))?;
+    let seed = decode_seed_hex(&hex)?;
+    Ok(Some(PeerIdentity::from_seed(&seed)))
+}
+
 pub fn load_peer_id(dir: &Path) -> Option<PeerId> {
-    let hex = fs::read_to_string(dir.join("identity.key")).ok()?;
-    let seed = decode_seed_hex(&hex).ok()?;
-    Some(PeerIdentity::from_seed(&seed).peer_id())
+    load_identity(dir).ok().flatten().map(|id| id.peer_id())
+}
+
+pub fn load_trusted_peers(dir: &Path) -> Result<Option<HashSet<PeerId>>, String> {
+    let path = dir.join("trusted_peers.json");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = fs::read_to_string(&path).map_err(|e| format!("read trust store: {e}"))?;
+    let entries: BTreeSet<String> =
+        serde_json::from_str(&raw).map_err(|e| format!("parse trust store: {e}"))?;
+    entries
+        .iter()
+        .map(|hex| {
+            PeerId::from_hex(hex).map_err(|e| format!("invalid peer_id in trust store: {e}"))
+        })
+        .collect::<Result<HashSet<_>, _>>()
+        .map(Some)
 }
 
 pub fn init_identity(dir: &Path, force: bool) -> Result<(PeerId, bool), String> {
