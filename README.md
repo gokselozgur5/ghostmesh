@@ -27,6 +27,7 @@ ghostmesh status [--json]              # Show local peer_id, config_dir, and tru
 ghostmesh keygen                       # Generate an ephemeral Ed25519 peer identity
 ghostmesh sim-sync                     # Simulate an encrypted E2EE CRDT sync session
 ghostmesh pack <file>                  # Create a BLAKE3 chunked manifest for a file
+ghostmesh inspect <manifest> [--json]  # Validate and summarize a chunk manifest
 ghostmesh verify <manifest> <source>   # Verify file integrity against a manifest
 ghostmesh live-demo                    # Run a live encrypted 2-node CRDT + file transfer demo
 
