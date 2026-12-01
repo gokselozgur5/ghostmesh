@@ -917,4 +917,32 @@ mod tests {
         assert!(!map.lock().unwrap().contains_key("huge"));
         assert_eq!(map.lock().unwrap().len(), 2);
     }
+
+    #[test]
+    fn split_lww_batches_respects_budget_and_preserves_tombstones() {
+        let mut rng = rand_core::OsRng;
+        let pid = PeerIdentity::generate(&mut rng).peer_id();
+        let mut map = LwwMap::new();
+        for i in 0..8 {
+            let ts = HlcTimestamp::new(10 + i, 0, pid);
+            if i % 2 == 0 {
+                map.set(format!("k_{i}"), "val_0123456789".into(), ts);
+            } else {
+                map.delete(format!("k_{i}"), ts);
+            }
+        }
+        let digest = lww_summary(&map);
+        let d_batches = split_lww_digest_batches(&digest, 300).unwrap();
+        assert!(d_batches.len() > 1);
+        let merged_d: LwwDigest = d_batches.into_iter().flatten().collect();
+        assert_eq!(merged_d, digest);
+
+        let m_batches = split_lww_map_batches(&map, 320).unwrap();
+        assert!(m_batches.len() > 1);
+        let mut rebuilt = LwwMap::new();
+        for b in m_batches {
+            rebuilt.merge(b);
+        }
+        assert_eq!(rebuilt, map);
+    }
 }
