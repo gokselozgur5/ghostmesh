@@ -96,7 +96,13 @@ pub fn init_identity(dir: &Path, force: bool) -> Result<(PeerId, bool), String> 
     let mut rng = OsRng;
     let id = PeerIdentity::generate(&mut rng);
     let hex: String = id.seed_bytes().iter().map(|b| format!("{b:02x}")).collect();
-    write_identity_atomic(dir, &key_path, &format!("{hex}\n"))?;
+    write_private_atomic(
+        dir,
+        &key_path,
+        "write identity",
+        "identity.key",
+        &format!("{hex}\n"),
+    )?;
     Ok((id.peer_id(), true))
 }
 
@@ -156,19 +162,25 @@ fn same_file_identity(_a: &fs::Metadata, _b: &fs::Metadata) -> bool {
     true
 }
 
-fn write_identity_atomic(dir: &Path, key_path: &Path, content: &str) -> Result<(), String> {
-    match fs::symlink_metadata(key_path) {
+fn write_private_atomic(
+    dir: &Path,
+    target_path: &Path,
+    op: &str,
+    name: &str,
+    content: &str,
+) -> Result<(), String> {
+    match fs::symlink_metadata(target_path) {
         Ok(meta) if meta.file_type().is_symlink() => {
-            return Err("write identity: identity.key must not be a symlink".to_string());
+            return Err(format!("{op}: {name} must not be a symlink"));
         }
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            return Err(format!("write identity: {e}"));
+            return Err(format!("{op}: {e}"));
         }
         _ => {}
     }
     static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = dir.join(format!(".identity.key.tmp.{}.{seq}", std::process::id()));
+    let tmp_path = dir.join(format!(".{name}.tmp.{}.{seq}", std::process::id()));
     let mut opts = fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -176,20 +188,18 @@ fn write_identity_atomic(dir: &Path, key_path: &Path, content: &str) -> Result<(
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts
-        .open(&tmp_path)
-        .map_err(|e| format!("write identity: {e}"))?;
+    let mut file = opts.open(&tmp_path).map_err(|e| format!("{op}: {e}"))?;
     if let Err(e) = file
         .write_all(content.as_bytes())
         .and_then(|_| file.sync_all())
     {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!("write identity: {e}"));
+        return Err(format!("{op}: {e}"));
     }
     drop(file);
-    if let Err(e) = fs::rename(&tmp_path, key_path) {
+    if let Err(e) = fs::rename(&tmp_path, target_path) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!("write identity: {e}"));
+        return Err(format!("{op}: {e}"));
     }
     Ok(())
 }
