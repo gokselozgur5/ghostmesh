@@ -1878,4 +1878,36 @@ mod tests {
         ));
         assert!(fresh.or_set_snapshot().elements().is_empty());
     }
+
+    #[test]
+    fn finish_completed_file_bypasses_byte_cap_and_releases_locks() {
+        let completed = Arc::new(Mutex::new(CompletedStore::default()));
+        let handler_slot: Arc<Mutex<Option<CompletedHandler>>> = Arc::new(Mutex::new(None));
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (c_ref, h_ref, s_ref) = (
+            Arc::clone(&completed),
+            Arc::clone(&handler_slot),
+            Arc::clone(&seen),
+        );
+        *lock_recover(&handler_slot) = Some(Arc::new(move |name, bytes| {
+            assert!(c_ref.try_lock().is_ok());
+            assert!(h_ref.try_lock().is_ok());
+            s_ref.lock().unwrap().push((name.to_string(), bytes.len()));
+            Ok(())
+        }));
+        let man = ChunkManifest::build("dummy".into(), &[], 64 * 1024).unwrap();
+        let half_plus = (MAX_COMPLETED_BYTES / 2) + 1024;
+        for name in ["big_a.bin", "big_b.bin"] {
+            let payload = vec![0x5Au8; half_plus];
+            finish_completed_file(&completed, &handler_slot, name.into(), payload, &man).unwrap();
+        }
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                ("big_a.bin".into(), half_plus),
+                ("big_b.bin".into(), half_plus)
+            ]
+        );
+        assert!(lock_recover(&completed).files.is_empty());
+    }
 }
