@@ -492,11 +492,7 @@ fn test_repro_unvalidated_ack_in_sync_and_send_file() {
     let mut rng = rand_core::OsRng;
     let client = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
     let ts = HlcTimestamp::new(100, 0, client.peer_id());
-    client
-        .lww_map
-        .lock()
-        .unwrap()
-        .set("k1".into(), "v1".into(), ts);
+    client.set_lww("k1".into(), "v1".into(), ts);
 
     let run_mock = |f: fn(
         &mut ghostmesh_net::handshake::EncryptedStream,
@@ -529,10 +525,7 @@ fn test_repro_unvalidated_ack_in_sync_and_send_file() {
     ));
     h_lww.join().unwrap();
     assert!(!client
-        .peer_lww_digests
-        .lock()
-        .unwrap()
-        .get(&pid_lww)
+        .peer_digest_snapshot(pid_lww)
         .is_some_and(|d| d.contains_key("k1")));
 
     let (addr_or, _, h_or) = run_mock(|enc, pid| {
@@ -586,25 +579,17 @@ fn test_repro_oversized_crdt_sync_exceeds_frame_limit() {
         let (ka, kb) = (format!("a_{i:03}"), format!("b_{i:03}"));
         let tsa = HlcTimestamp::new(100 + i, 0, node_a.peer_id());
         let tsb = HlcTimestamp::new(100 + i, 0, node_b.peer_id());
-        node_a
-            .lww_map
-            .lock()
-            .unwrap()
-            .set(ka.clone(), val.clone(), tsa);
-        node_b
-            .lww_map
-            .lock()
-            .unwrap()
-            .set(kb.clone(), val.clone(), tsb);
-        node_a.or_set.lock().unwrap().insert(format!("{ka}_{val}"));
-        node_b.or_set.lock().unwrap().insert(format!("{kb}_{val}"));
+        node_a.set_lww(ka.clone(), val.clone(), tsa);
+        node_b.set_lww(kb.clone(), val.clone(), tsb);
+        node_a.insert_or_set(format!("{ka}_{val}")).unwrap();
+        node_b.insert_or_set(format!("{kb}_{val}")).unwrap();
     }
     node_a.sync_lww_with(node_b.local_addr()).unwrap();
-    assert_eq!(node_a.lww_map.lock().unwrap().entries().len(), 520);
-    assert_eq!(node_b.lww_map.lock().unwrap().entries().len(), 520);
+    assert_eq!(node_a.lww_snapshot().entries().len(), 520);
+    assert_eq!(node_b.lww_snapshot().entries().len(), 520);
     node_a.sync_or_set_with(node_b.local_addr()).unwrap();
-    assert_eq!(node_a.or_set.lock().unwrap().elements().len(), 520);
-    assert_eq!(node_b.or_set.lock().unwrap().elements().len(), 520);
+    assert_eq!(node_a.or_set_snapshot().elements().len(), 520);
+    assert_eq!(node_b.or_set_snapshot().elements().len(), 520);
 }
 
 #[test]
