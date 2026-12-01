@@ -743,6 +743,9 @@ pub struct BenchReport {
     pub blake3_mb_s: f64,
     pub aead_ms: f64,
     pub aead_mb_s: f64,
+    pub crdt_ops: usize,
+    pub crdt_ms: f64,
+    pub crdt_ops_s: f64,
 }
 
 fn throughput_mb_s(bytes: usize, elapsed: Duration) -> (f64, f64) {
@@ -769,6 +772,31 @@ fn bench_aead(data: &[u8]) -> Result<(f64, f64), String> {
     Ok(throughput_mb_s(data.len(), t0.elapsed()))
 }
 
+fn bench_crdt(bytes: usize) -> (usize, f64, f64) {
+    let items = (bytes / 1024).clamp(256, 8192);
+    let (peer_a, peer_b) = (PeerId([1u8; 32]), PeerId([2u8; 32]));
+    let (mut map_a, mut map_b) = (LwwMap::new(), LwwMap::new());
+    let (mut set_a, mut set_b) = (OrSet::new(peer_a), OrSet::new(peer_b));
+    let t0 = Instant::now();
+    for i in 0..items {
+        let (k, v) = (format!("k{i}"), format!("v{i}"));
+        map_a.set(
+            k.clone(),
+            v.clone(),
+            HlcTimestamp::new(1000 + i as u64, 0, peer_a),
+        );
+        set_a.insert(k);
+        let kb = format!("k{}", i + items / 2);
+        map_b.set(kb.clone(), v, HlcTimestamp::new(2000 + i as u64, 0, peer_b));
+        set_b.insert(kb);
+    }
+    map_a.merge(map_b);
+    set_a.merge(set_b);
+    std::hint::black_box((map_a.entries().len(), set_a.record_count()));
+    let (ops, secs) = (items * 6, t0.elapsed().as_secs_f64().max(1e-9));
+    (ops, secs * 1000.0, ops as f64 / secs)
+}
+
 pub fn benchmark_pipelines(bytes: usize) -> Result<BenchReport, String> {
     if !(1..=MAX_BENCH_BYTES).contains(&bytes) {
         return Err(format!("--bytes must be in 1..={MAX_BENCH_BYTES}"));
@@ -780,12 +808,16 @@ pub fn benchmark_pipelines(bytes: usize) -> Result<BenchReport, String> {
     std::hint::black_box(&mf);
     let (blake3_ms, blake3_mb_s) = throughput_mb_s(bytes, t0.elapsed());
     let (aead_ms, aead_mb_s) = bench_aead(&data)?;
+    let (crdt_ops, crdt_ms, crdt_ops_s) = bench_crdt(bytes);
     Ok(BenchReport {
         bytes,
         blake3_ms,
         blake3_mb_s,
         aead_ms,
         aead_mb_s,
+        crdt_ops,
+        crdt_ms,
+        crdt_ops_s,
     })
 }
 
@@ -794,9 +826,15 @@ pub fn run_bench(bytes: usize, json: bool) {
     if json {
         println!("{}", serde_json::to_string_pretty(&r).expect("json"));
     } else {
+        println!("Bench ({} bytes):", r.bytes);
         println!(
-            "Bench ({} bytes): blake3={:.3} ms ({:.2} MB/s) aead={:.3} ms ({:.2} MB/s)",
-            r.bytes, r.blake3_ms, r.blake3_mb_s, r.aead_ms, r.aead_mb_s
+            "  blake3: {:.3} ms ({:.2} MB/s)",
+            r.blake3_ms, r.blake3_mb_s
+        );
+        println!("  aead:   {:.3} ms ({:.2} MB/s)", r.aead_ms, r.aead_mb_s);
+        println!(
+            "  crdt:   {:.3} ms ({:.0} ops/s, {} ops)",
+            r.crdt_ms, r.crdt_ops_s, r.crdt_ops
         );
     }
 }
