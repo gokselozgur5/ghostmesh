@@ -1,4 +1,4 @@
-use ghostmesh_core::crdt::HlcTimestamp;
+use ghostmesh_core::crdt::{HlcTimestamp, OrSet};
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::ChunkManifest;
 use ghostmesh_net::handshake::{client_handshake, server_handshake};
@@ -559,4 +559,124 @@ fn test_completed_files_bounded_and_shutdown_cancels_workers() {
         .lock()
         .unwrap()
         .contains_key("after.bin"));
+}
+
+#[test]
+fn test_repro_unvalidated_ack_in_sync_and_send_file() {
+    let mut rng = rand_core::OsRng;
+    let client = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let ts = HlcTimestamp::new(100, 0, client.peer_id());
+    client
+        .lww_map
+        .lock()
+        .unwrap()
+        .set("k1".into(), "v1".into(), ts);
+
+    let run_mock = |f: fn(
+        &mut ghostmesh_net::handshake::EncryptedStream,
+        ghostmesh_core::identity::PeerId,
+    )| {
+        let id = PeerIdentity::generate(&mut rand_core::OsRng);
+        let pid = id.peer_id();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let h = std::thread::spawn(move || {
+            let (s, _) = listener.accept().unwrap();
+            let mut enc = server_handshake(s, &id, &mut rand_core::OsRng).unwrap();
+            f(&mut enc, pid);
+        });
+        (addr, pid, h)
+    };
+
+    let (addr_lww, pid_lww, h_lww) = run_mock(|enc, _| {
+        let _ = enc.recv_encrypted().unwrap();
+        let empty = serde_json::json!({"SyncLwwResponse": {"delta": {"entries": {}}}});
+        enc.send_encrypted(&serde_json::to_vec(&empty).unwrap())
+            .unwrap();
+        let _ = enc.recv_encrypted().unwrap();
+        let p = serde_json::to_vec(&NodeMessage::Pong { nonce: 1 }).unwrap();
+        enc.send_encrypted(&p).unwrap();
+    });
+    assert!(matches!(
+        client.sync_lww_with(addr_lww),
+        Err(NodeError::Protocol(_))
+    ));
+    h_lww.join().unwrap();
+    assert!(!client
+        .peer_lww_digests
+        .lock()
+        .unwrap()
+        .get(&pid_lww)
+        .is_some_and(|d| d.contains_key("k1")));
+
+    let (addr_or, _, h_or) = run_mock(|enc, pid| {
+        let _ = enc.recv_encrypted().unwrap();
+        let resp = NodeMessage::SyncOrSetResponse {
+            state: OrSet::new(pid),
+        };
+        enc.send_encrypted(&serde_json::to_vec(&resp).unwrap())
+            .unwrap();
+        let _ = enc.recv_encrypted().unwrap();
+        let p = serde_json::to_vec(&NodeMessage::Pong { nonce: 2 }).unwrap();
+        enc.send_encrypted(&p).unwrap();
+    });
+    assert!(matches!(
+        client.sync_or_set_with(addr_or),
+        Err(NodeError::Protocol(_))
+    ));
+    h_or.join().unwrap();
+
+    for f in [
+        (|enc: &mut ghostmesh_net::handshake::EncryptedStream, _| {
+            let _ = enc.recv_encrypted().unwrap();
+            let p = serde_json::to_vec(&NodeMessage::Pong { nonce: 3 }).unwrap();
+            enc.send_encrypted(&p).unwrap();
+        }) as fn(&mut _, _),
+        |enc, _| {
+            let _ = enc.recv_encrypted().unwrap();
+            enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack).unwrap())
+                .unwrap();
+            let _ = enc.recv_encrypted().unwrap();
+            enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Pong { nonce: 4 }).unwrap())
+                .unwrap();
+        },
+    ] {
+        let (addr_file, _, h_file) = run_mock(f);
+        assert!(matches!(
+            client.send_file_to(addr_file, "x.bin", b"abc"),
+            Err(NodeError::Protocol(_))
+        ));
+        h_file.join().unwrap();
+    }
+}
+
+#[test]
+fn test_repro_oversized_crdt_sync_exceeds_frame_limit() {
+    let mut rng = rand_core::OsRng;
+    let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let val = "x".repeat(9 * 1024);
+    for i in 0..260 {
+        let (ka, kb) = (format!("a_{i:03}"), format!("b_{i:03}"));
+        let tsa = HlcTimestamp::new(100 + i, 0, node_a.peer_id());
+        let tsb = HlcTimestamp::new(100 + i, 0, node_b.peer_id());
+        node_a
+            .lww_map
+            .lock()
+            .unwrap()
+            .set(ka.clone(), val.clone(), tsa);
+        node_b
+            .lww_map
+            .lock()
+            .unwrap()
+            .set(kb.clone(), val.clone(), tsb);
+        node_a.or_set.lock().unwrap().insert(format!("{ka}_{val}"));
+        node_b.or_set.lock().unwrap().insert(format!("{kb}_{val}"));
+    }
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+    assert_eq!(node_a.lww_map.lock().unwrap().entries().len(), 520);
+    assert_eq!(node_b.lww_map.lock().unwrap().entries().len(), 520);
+    node_a.sync_or_set_with(node_b.local_addr()).unwrap();
+    assert_eq!(node_a.or_set.lock().unwrap().elements().len(), 520);
+    assert_eq!(node_b.or_set.lock().unwrap().elements().len(), 520);
 }
