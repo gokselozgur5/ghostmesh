@@ -340,6 +340,17 @@ fn lww_delta_against(map: &LwwMap<String, String>, known: &LwwDigest) -> LwwMap<
     delta
 }
 
+fn reset_peer_digest(
+    digests: &Mutex<PeerDigests>,
+    order: &Mutex<VecDeque<PeerId>>,
+    peer: PeerId,
+    fresh: &LwwDigest,
+) {
+    lock_recover(digests).remove(&peer);
+    lock_recover(order).retain(|p| *p != peer);
+    record_peer_digest(digests, order, peer, fresh);
+}
+
 fn record_peer_digest_with_limits(
     digests: &Mutex<PeerDigests>,
     order: &Mutex<VecDeque<PeerId>>,
@@ -1382,7 +1393,7 @@ impl MeshNode {
             merge_lww_guard(&mut guard, delta, MAX_LWW_ENTRIES)?;
             local_delta
         };
-        record_peer_digest(
+        reset_peer_digest(
             &self.peer_lww_digests,
             &self.peer_digest_order,
             peer,
