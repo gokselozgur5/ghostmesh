@@ -72,13 +72,13 @@ impl ChunkManifest {
 
         for (i, slice) in data.chunks(chunk_size).enumerate() {
             let chunk_hash = *blake3::hash(slice).as_bytes();
-            root_hasher.update(&chunk_hash);
-            chunks.push(ChunkInfo {
-                index: i,
-                offset: (i * chunk_size) as u64,
-                length: slice.len(),
-                hash: chunk_hash,
-            });
+            record_chunk(
+                &mut chunks,
+                &mut root_hasher,
+                (i * chunk_size) as u64,
+                slice.len(),
+                chunk_hash,
+            );
         }
 
         let root_hash = *root_hasher.finalize().as_bytes();
@@ -164,4 +164,20 @@ fn normalize_chunk_size(chunk_size: usize) -> usize {
     } else {
         chunk_size
     }
+}
+
+fn record_chunk(
+    chunks: &mut Vec<ChunkInfo>,
+    root_hasher: &mut blake3::Hasher,
+    offset: u64,
+    length: usize,
+    hash: [u8; 32],
+) {
+    root_hasher.update(&hash);
+    chunks.push(ChunkInfo {
+        index: chunks.len(),
+        offset,
+        length,
+        hash,
+    });
 }
