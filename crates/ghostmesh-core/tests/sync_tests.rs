@@ -1,4 +1,6 @@
-use ghostmesh_core::{scan_directory, PeerId, SyncError, SyncState, DEFAULT_CHUNK_SIZE};
+use ghostmesh_core::{
+    scan_directory, ChunkManifest, HlcTimestamp, PeerId, SyncError, SyncState, DEFAULT_CHUNK_SIZE,
+};
 use std::fs;
 use std::path::PathBuf;
 
@@ -63,4 +65,41 @@ fn sync_state_builds_updates_and_tombstones() {
     assert_ne!(m1[1].root_hash, m2[1].root_hash);
     assert!(state.active_files.contains(&"add.txt".to_string()));
     let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn apply_manifests_preserves_hlc_causality_and_tombstones_orphans() {
+    let p_a = PeerId([1u8; 32]);
+    let p_b = PeerId([2u8; 32]);
+    let remote_m = vec![ChunkManifest::build("remote.txt".into(), b"v1", 1024).unwrap()];
+    let mut remote = SyncState::from_manifests(p_b, &remote_m, 5000);
+    let mut local = SyncState::new(p_a);
+    local.file_hashes.merge(remote.file_hashes.clone());
+    local.active_files.merge(remote.active_files.clone());
+
+    // Post-merge deletion with local clock behind remote timestamp.
+    local.apply_manifests(&[], 2000);
+    assert!(!local.active_files.contains(&"remote.txt".to_string()));
+    assert_eq!(local.file_hashes.get(&"remote.txt".to_string()), None);
+
+    // File recreation over remote tombstone at higher HLC.
+    remote.apply_manifests(&[], 6000);
+    let mut recreated = SyncState::new(p_a);
+    recreated.file_hashes.merge(remote.file_hashes.clone());
+    recreated.apply_manifests(&remote_m, 2000);
+    assert!(recreated.active_files.contains(&"remote.txt".to_string()));
+    assert!(recreated
+        .file_hashes
+        .get(&"remote.txt".to_string())
+        .is_some());
+
+    // Live file_hashes key missing from active_files and manifests must tombstone.
+    let mut orphan = SyncState::new(p_a);
+    orphan.file_hashes.set(
+        "orphan.txt".into(),
+        "abc".into(),
+        HlcTimestamp::new(4000, 0, p_b),
+    );
+    orphan.apply_manifests(&[], 1000);
+    assert_eq!(orphan.file_hashes.get(&"orphan.txt".to_string()), None);
 }
