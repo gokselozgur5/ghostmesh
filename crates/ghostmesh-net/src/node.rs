@@ -1530,4 +1530,40 @@ mod tests {
         ));
         assert_eq!(target.lock().unwrap().elements().len(), 2);
     }
+
+    fn poison_lock<T: Send + 'static>(mutex: &Arc<Mutex<T>>) {
+        let m = Arc::clone(mutex);
+        let _ = std::thread::spawn(move || {
+            let _g = m.lock().unwrap();
+            panic!("intentional poison");
+        })
+        .join();
+    }
+
+    #[test]
+    fn poisoned_crdt_and_trust_locks_survive_operations() {
+        let (node_a, node_b) = (loopback_node(), loopback_node());
+        let ts = HlcTimestamp::new(100, 0, node_b.peer_id());
+        lock_recover(&node_b.lww_map).set("k".into(), "v".into(), ts);
+        lock_recover(&node_b.or_set).insert("el".into());
+        poison_lock(&node_a.trusted_peers);
+        poison_lock(&node_a.lww_map);
+        poison_lock(&node_a.or_set);
+        poison_lock(&node_a.peer_lww_digests);
+
+        node_a.set_trusted_peers(Some(HashSet::from([node_b.peer_id()])));
+        assert_eq!(
+            node_a.trusted_peers(),
+            Some(HashSet::from([node_b.peer_id()]))
+        );
+        node_a.sync_lww_with(node_b.local_addr()).unwrap();
+        node_b.sync_or_set_with(node_a.local_addr()).unwrap();
+        assert_eq!(
+            lock_recover(&node_a.lww_map)
+                .get(&"k".into())
+                .map(String::as_str),
+            Some("v")
+        );
+        assert!(lock_recover(&node_a.or_set).contains(&"el".into()));
+    }
 }
