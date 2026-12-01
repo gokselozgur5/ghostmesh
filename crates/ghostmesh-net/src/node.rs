@@ -639,6 +639,21 @@ impl MeshNode {
         self.active_peers.load(Ordering::SeqCst)
     }
 
+    pub fn completed_file_count(&self) -> usize {
+        lock_recover(&self.completed_files).len()
+    }
+
+    pub fn completed_file_bytes(&self, file_name: &str) -> Option<Vec<u8>> {
+        lock_recover(&self.completed_files).get(file_name).cloned()
+    }
+
+    pub fn drain_completed_files(&self) -> Vec<(String, Vec<u8>)> {
+        let mut map = lock_recover(&self.completed_files);
+        let mut fifo = lock_recover(&self.completed_order);
+        fifo.clear();
+        map.drain().collect()
+    }
+
     fn session_state(&self) -> SessionState {
         SessionState {
             lww_map: Arc::clone(&self.lww_map),
