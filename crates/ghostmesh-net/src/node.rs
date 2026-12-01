@@ -340,13 +340,6 @@ fn lww_delta_against(map: &LwwMap<String, String>, known: &LwwDigest) -> LwwMap<
     delta
 }
 
-fn peer_digest(digests: &Mutex<PeerDigests>, peer: PeerId) -> LwwDigest {
-    lock_recover(digests)
-        .get(&peer)
-        .cloned()
-        .unwrap_or_default()
-}
-
 fn record_peer_digest_with_limits(
     digests: &Mutex<PeerDigests>,
     order: &Mutex<VecDeque<PeerId>>,
@@ -490,6 +483,32 @@ fn send_lww_digest_batches(
         }
     }
     Ok(())
+}
+
+fn recv_lww_digest(enc: &mut EncryptedStream, mut acc: LwwDigest) -> Result<LwwDigest, NodeError> {
+    let mut bytes = 0usize;
+    loop {
+        let NodeMessage::SyncLwwDigestResponse { known, has_more } = recv_msg(enc)? else {
+            return Err(NodeError::Protocol("expected SyncLwwDigestResponse".into()));
+        };
+        bytes = bytes.saturating_add(json_byte_len(&known)?);
+        if (known.is_empty() && has_more)
+            || bytes > MAX_CRDT_SYNC_BYTES
+            || known.len() > MAX_LWW_ENTRIES
+        {
+            return Err(NodeError::Protocol("invalid SyncLwwDigestResponse".into()));
+        }
+        for (k, ts) in known {
+            acc.entry(k).and_modify(|c| *c = (*c).max(ts)).or_insert(ts);
+        }
+        if acc.len() > MAX_LWW_ENTRIES {
+            return Err(NodeError::Protocol("LWW digest capacity exceeded".into()));
+        }
+        if !has_more {
+            return Ok(acc);
+        }
+        send_msg(enc, &NodeMessage::Ack)?;
+    }
 }
 
 fn send_or_set_payload(
@@ -1355,19 +1374,20 @@ impl MeshNode {
             }
             send_msg(&mut enc, &NodeMessage::Ack)?;
         }
-        record_peer_digest(
-            &self.peer_lww_digests,
-            &self.peer_digest_order,
-            peer,
-            &lww_summary(&delta),
-        );
-        let peer_known = peer_digest(&self.peer_lww_digests, peer);
+        send_msg(&mut enc, &NodeMessage::SyncLwwDigestRequest)?;
+        let peer_known = recv_lww_digest(&mut enc, lww_summary(&delta))?;
         let my_delta = {
             let mut guard = lock_recover(&self.lww_map);
             let local_delta = lww_delta_against(&guard, &peer_known);
             merge_lww_guard(&mut guard, delta, MAX_LWW_ENTRIES)?;
             local_delta
         };
+        record_peer_digest(
+            &self.peer_lww_digests,
+            &self.peer_digest_order,
+            peer,
+            &peer_known,
+        );
         let batches = split_lww_map_batches(&my_delta, MAX_SYNC_BATCH_BYTES)?;
         let total = batches.len();
         for (idx, batch) in batches.into_iter().enumerate() {
