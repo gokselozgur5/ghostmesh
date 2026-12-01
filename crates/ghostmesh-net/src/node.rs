@@ -1,4 +1,4 @@
-use crate::handshake::HandshakeError;
+use crate::handshake::{EncryptedStream, HandshakeError};
 use ghostmesh_core::crdt::LwwMap;
 use ghostmesh_core::identity::PeerId;
 use ghostmesh_core::transfer::{ChunkManifest, TransferError};
@@ -261,12 +261,20 @@ impl MeshNode {
         Ok(())
     }
 
-    pub fn sync_lww_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
+    fn connect_peer(&self, peer_addr: SocketAddr) -> Result<EncryptedStream, NodeError> {
         let stream = TcpStream::connect_timeout(&peer_addr, IO_TIMEOUT)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
         let mut rng = rand_core::OsRng;
-        let mut enc = crate::handshake::client_handshake(stream, &self.identity, &mut rng)?;
+        Ok(crate::handshake::client_handshake(
+            stream,
+            &self.identity,
+            &mut rng,
+        )?)
+    }
+
+    pub fn sync_lww_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
+        let mut enc = self.connect_peer(peer_addr)?;
 
         let req = NodeMessage::SyncLwwRequest;
         enc.send_encrypted(&serde_json::to_vec(&req)?)?;
@@ -293,11 +301,7 @@ impl MeshNode {
         bytes: &[u8],
     ) -> Result<(), NodeError> {
         let manifest = ChunkManifest::build(file_name.to_string(), bytes, 64 * 1024)?;
-        let stream = TcpStream::connect_timeout(&peer_addr, IO_TIMEOUT)?;
-        stream.set_read_timeout(Some(IO_TIMEOUT))?;
-        stream.set_write_timeout(Some(IO_TIMEOUT))?;
-        let mut rng = rand_core::OsRng;
-        let mut enc = crate::handshake::client_handshake(stream, &self.identity, &mut rng)?;
+        let mut enc = self.connect_peer(peer_addr)?;
 
         let manifest_msg = NodeMessage::SendFileManifest {
             manifest: manifest.clone(),
