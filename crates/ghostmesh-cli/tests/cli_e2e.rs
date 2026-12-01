@@ -192,3 +192,60 @@ fn test_cli_sync_and_json() {
     assert!(!missing.status.success());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn run_cfg(dir: &std::path::Path, args: &[&str]) -> std::process::Output {
+    Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(args)
+        .env("GHOSTMESH_CONFIG_DIR", dir)
+        .output()
+        .expect("run ghostmesh with config")
+}
+
+fn init_peer(dir: &std::path::Path) -> String {
+    let out = String::from_utf8(run_cfg(dir, &["init"]).stdout).unwrap();
+    out.split_whitespace().nth(2).unwrap().to_string()
+}
+
+fn spawn_listen(
+    dir: &std::path::Path,
+) -> (
+    std::process::Child,
+    std::io::BufReader<std::process::ChildStdout>,
+    String,
+) {
+    use std::io::{BufRead, BufReader};
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(["listen", "127.0.0.1:0"])
+        .env("GHOSTMESH_CONFIG_DIR", dir)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn listen");
+    let mut r = BufReader::new(c.stdout.take().unwrap());
+    let mut line = String::new();
+    r.read_line(&mut line).unwrap();
+    let addr = line
+        .trim()
+        .strip_prefix("Listening on ")
+        .unwrap()
+        .to_string();
+    (c, r, addr)
+}
+
+#[test]
+fn test_cli_listen_send_rejects_untrusted() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_reject_e2e_{}", std::process::id()));
+    let (dir_a, dir_b, payload) = (base.join("a"), base.join("b"), base.join("msg.txt"));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(&payload, b"untrusted payload").unwrap();
+    let (_pid_a, _pid_b) = (init_peer(&dir_a), init_peer(&dir_b));
+    assert!(run_cfg(&dir_a, &["trust", &"f".repeat(64)])
+        .status
+        .success());
+
+    let (mut child, _reader, addr) = spawn_listen(&dir_a);
+    let denied = run_cfg(&dir_b, &["send", &addr, payload.to_str().unwrap()]);
+    let _ = (child.kill(), child.wait());
+    assert!(!denied.status.success());
+    let _ = std::fs::remove_dir_all(&base);
+}
