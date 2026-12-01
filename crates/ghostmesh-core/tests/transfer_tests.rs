@@ -146,3 +146,50 @@ fn build_from_reader_large_chunks_and_exact_limit_succeed() {
     let empty = ChunkManifest::build_from_reader("empty.bin", Cursor::new(b""), 64, 0).unwrap();
     assert_eq!(empty.total_size, 0);
 }
+
+struct CountingRepeat<'a>(&'a mut u64);
+
+impl Read for CountingRepeat<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        buf.fill(0xAB);
+        *self.0 += buf.len() as u64;
+        Ok(buf.len())
+    }
+}
+
+struct FailingReader;
+
+impl Read for FailingReader {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::other("disk failure"))
+    }
+}
+
+#[test]
+fn build_from_reader_enforces_limit_and_error_paths() {
+    let mut read_bytes = 0;
+    let err =
+        ChunkManifest::build_from_reader("big.bin", CountingRepeat(&mut read_bytes), 256, 1024)
+            .unwrap_err();
+    assert_eq!(err, TransferError::SizeExceedsLimit(1025, 1024));
+    assert_eq!(read_bytes, 1025);
+
+    let mut zero_read = 0;
+    let err = ChunkManifest::build_from_reader("one.bin", CountingRepeat(&mut zero_read), 64, 0)
+        .unwrap_err();
+    assert_eq!(err, TransferError::SizeExceedsLimit(1, 0));
+    assert_eq!(zero_read, 1);
+
+    let mut bad_name_reads = 0;
+    let err = ChunkManifest::build_from_reader(
+        "../escape.bin",
+        CountingRepeat(&mut bad_name_reads),
+        64,
+        1024,
+    );
+    assert!(matches!(err, Err(TransferError::InvalidFileName(_))));
+    assert_eq!(bad_name_reads, 0);
+
+    let io_err = ChunkManifest::build_from_reader("io.bin", FailingReader, 64, 1024).unwrap_err();
+    assert!(matches!(io_err, TransferError::Io(_)));
+}
