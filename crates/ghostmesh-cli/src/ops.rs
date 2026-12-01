@@ -276,15 +276,24 @@ struct SyncReport {
     crdt: SyncState,
 }
 
+fn resolve_sync_peer_id() -> Result<PeerId, String> {
+    let mut rng = OsRng;
+    match crate::config::config_dir() {
+        Ok(dir) => Ok(crate::config::load_peer_id(&dir)?
+            .unwrap_or_else(|| PeerIdentity::generate(&mut rng).peer_id())),
+        Err(_) => Ok(PeerIdentity::generate(&mut rng).peer_id()),
+    }
+}
+
 pub fn run_sync(dir_str: &str, json: bool) {
     let manifests = scan_directory(Path::new(dir_str), DEFAULT_CHUNK_SIZE).unwrap_or_else(|e| {
         eprintln!("sync failed: {e}");
         std::process::exit(1);
     });
-    let peer_id = crate::config::config_dir()
-        .ok()
-        .and_then(|d| crate::config::load_peer_id(&d))
-        .unwrap_or_else(|| PeerId(*blake3::hash(b"ghostmesh-local-sync").as_bytes()));
+    let peer_id = resolve_sync_peer_id().unwrap_or_else(|e| {
+        eprintln!("sync failed: {e}");
+        std::process::exit(1);
+    });
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
