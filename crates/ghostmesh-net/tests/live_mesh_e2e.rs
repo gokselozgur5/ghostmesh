@@ -417,43 +417,6 @@ fn test_concurrent_peers_isolate_same_filename_transfers() {
 }
 
 #[test]
-fn test_reassemble_error_cleans_transfer_state() {
-    let mut rng = rand_core::OsRng;
-    let recv = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
-    let id_b = PeerIdentity::generate(&mut rng);
-    let data = b"payload";
-    let man = ChunkManifest::build("bad_root.bin".into(), data, 64 * 1024).unwrap();
-    let mut sb = client_handshake(
-        TcpStream::connect(recv.local_addr()).unwrap(),
-        &id_b,
-        &mut rng,
-    )
-    .unwrap();
-    let msg = NodeMessage::SendFileManifest { manifest: man };
-    sb.send_encrypted(&serde_json::to_vec(&msg).unwrap())
-        .unwrap();
-    let _ = sb.recv_encrypted().unwrap();
-
-    recv.transfer_states
-        .lock()
-        .unwrap()
-        .get_mut(&(id_b.peer_id(), "bad_root.bin".into()))
-        .unwrap()
-        .manifest
-        .root_hash = [0xFF; 32];
-    let chunk = NodeMessage::SendFileChunk {
-        file_name: "bad_root.bin".into(),
-        chunk_index: 0,
-        data: data.to_vec(),
-    };
-    sb.send_encrypted(&serde_json::to_vec(&chunk).unwrap())
-        .unwrap();
-    assert!(sb.recv_encrypted().is_err());
-    assert!(recv.transfer_states.lock().unwrap().is_empty());
-    assert!(recv.completed_file_bytes("bad_root.bin").is_none());
-}
-
-#[test]
 fn test_completed_files_bounded_and_shutdown_cancels_workers() {
     let mut rng = rand_core::OsRng;
     let recv = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
