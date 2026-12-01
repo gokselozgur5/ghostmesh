@@ -189,3 +189,43 @@ fn test_encrypted_stream_rekey_salt_mismatch_rejected() {
         HandshakeError::Crypto(ghostmesh_core::CryptoError::DecryptionFailed)
     ));
 }
+
+#[test]
+fn test_handshake_rejects_role_swap() {
+    let mut rng = rand_core::OsRng;
+    let alice = PeerIdentity::generate(&mut rng);
+    let bob = PeerIdentity::generate(&mut rng);
+
+    let l1 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let a1 = l1.local_addr().unwrap();
+    let bob_seed = bob.seed_bytes();
+    let srv = thread::spawn(move || {
+        let (s, _) = l1.accept().unwrap();
+        server_handshake(
+            s,
+            &PeerIdentity::from_seed(&bob_seed),
+            &mut rand_core::OsRng,
+        )
+    });
+    let mut raw = TcpStream::connect(a1).unwrap();
+    let kx = ghostmesh_core::KeyExchange::new(&mut rng);
+    let swapped = HandshakeHello::new(&alice, kx.public_key(), RESPONDER_ROLE);
+    ghostmesh_net::wire::write_frame(&mut raw, &serde_json::to_vec(&swapped).unwrap()).unwrap();
+    assert!(matches!(
+        srv.join().unwrap(),
+        Err(HandshakeError::InvalidSignature)
+    ));
+
+    let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let a2 = l2.local_addr().unwrap();
+    let peer2 = thread::spawn(move || {
+        let (s, _) = l2.accept().unwrap();
+        client_handshake(s, &bob, &mut rand_core::OsRng)
+    });
+    let peer1_res = client_handshake(TcpStream::connect(a2).unwrap(), &alice, &mut rng);
+    assert!(matches!(peer1_res, Err(HandshakeError::InvalidSignature)));
+    assert!(matches!(
+        peer2.join().unwrap(),
+        Err(HandshakeError::InvalidSignature)
+    ));
+}
