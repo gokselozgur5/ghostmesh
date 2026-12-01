@@ -21,13 +21,7 @@ fn main() {
 
     match args[1].as_str() {
         "init" => run_init_cmd(&args[2..]),
-        "trust" => {
-            if args.len() < 3 {
-                eprintln!("Usage: ghostmesh trust <peer_id_hex>");
-                std::process::exit(1);
-            }
-            ops::run_trust(&args[2]);
-        }
+        "trust" => ops::run_trust(expect_one_arg(&args[2..], "ghostmesh trust <peer_id_hex>")),
         "keygen" => {
             expect_no_args(&args[2..], "ghostmesh keygen");
             ops::run_keygen();
@@ -36,13 +30,7 @@ fn main() {
             expect_no_args(&args[2..], "ghostmesh sim-sync");
             ops::run_sim_sync();
         }
-        "pack" => {
-            if args.len() < 3 {
-                eprintln!("Usage: ghostmesh pack <file>");
-                std::process::exit(1);
-            }
-            ops::run_pack(&args[2]);
-        }
+        "pack" => ops::run_pack(expect_one_arg(&args[2..], "ghostmesh pack <file>")),
         "verify" => {
             if args.len() < 4 {
                 eprintln!("Usage: ghostmesh verify <manifest.json> <source_file>");
@@ -54,13 +42,7 @@ fn main() {
             expect_no_args(&args[2..], "ghostmesh live-demo");
             ops::run_live_demo();
         }
-        "listen" => {
-            if args.len() < 3 {
-                eprintln!("Usage: ghostmesh listen <addr>");
-                std::process::exit(1);
-            }
-            ops::run_listen(&args[2]);
-        }
+        "listen" => ops::run_listen(expect_one_arg(&args[2..], "ghostmesh listen <addr>")),
         "send" => {
             if args.len() < 4 {
                 eprintln!("Usage: ghostmesh send <addr> <file>");
@@ -125,6 +107,13 @@ fn expect_no_args(args: &[String], usage: &str) {
     if !args.is_empty() {
         usage_exit(usage);
     }
+}
+
+fn expect_one_arg<'a>(args: &'a [String], usage: &str) -> &'a str {
+    if args.len() != 1 || args[0].starts_with('-') {
+        usage_exit(usage);
+    }
+    &args[0]
 }
 
 fn run_init_cmd(args: &[String]) {
