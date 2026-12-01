@@ -68,3 +68,19 @@ fn zero_byte_manifest_and_path_traversal_validation() {
     let abs_err = ChunkManifest::build("/etc/passwd".to_string(), b"data", 1024);
     assert!(matches!(abs_err, Err(TransferError::InvalidFileName(_))));
 }
+
+#[test]
+fn multi_component_relative_path_validation() {
+    assert!(ChunkManifest::build("nested/dir/file.txt".into(), b"ok", 1024).is_ok());
+    assert!(ChunkManifest::build("a/b/c.bin".into(), b"", 1024).is_ok());
+    let bad = [
+        "", ".", "./a/b", "a/./b", "a/../b", "/root/a", "a//b", "a/", "a\0b", "a\\b",
+    ];
+    for case in bad {
+        let err = ChunkManifest::build(case.to_string(), b"x", 1024);
+        assert!(
+            matches!(err, Err(TransferError::InvalidFileName(_))),
+            "{case:?}"
+        );
+    }
+}

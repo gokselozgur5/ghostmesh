@@ -89,13 +89,8 @@ impl ChunkManifest {
     }
 
     pub fn validate(&self, max_total_bytes: u64) -> Result<(), TransferError> {
-        if self.file_name.is_empty() || self.file_name.contains('\0') {
+        if !is_safe_relative_path(&self.file_name) {
             return Err(TransferError::InvalidFileName(self.file_name.clone()));
-        }
-        let mut components = Path::new(&self.file_name).components();
-        match (components.next(), components.next()) {
-            (Some(Component::Normal(_)), None) => {}
-            _ => return Err(TransferError::InvalidFileName(self.file_name.clone())),
         }
 
         if self.total_size > max_total_bytes {
@@ -131,4 +126,29 @@ impl ChunkManifest {
 
         Ok(())
     }
+}
+
+fn is_safe_relative_path(path: &str) -> bool {
+    if path.is_empty() || path.contains('\0') || path.contains('\\') {
+        return false;
+    }
+    if path
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return false;
+    }
+    let mut has_component = false;
+    for comp in Path::new(path).components() {
+        match comp {
+            Component::Normal(_) => has_component = true,
+            Component::CurDir
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => {
+                return false;
+            }
+        }
+    }
+    has_component
 }
