@@ -1,6 +1,21 @@
 use crate::identity::{IdentityError, PeerId, PeerIdentity};
 use ed25519_dalek::{Signature, Verifier, VerifyingKey, PUBLIC_KEY_LENGTH, SIGNATURE_LENGTH};
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+/// Errors returned when validating a peer announcement against a time window.
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum AnnouncementError {
+    /// Underlying Ed25519 key, length, or signature verification failed.
+    #[error("identity verification failed: {0}")]
+    Identity(#[from] IdentityError),
+    /// Announcement timestamp is older than the allowed age window.
+    #[error("announcement expired: age {age_ms}ms exceeds max {max_age_ms}ms")]
+    Expired { age_ms: u64, max_age_ms: u64 },
+    /// Announcement timestamp is further in the future than the allowed clock skew.
+    #[error("announcement timestamp skew exceeded: skew {skew_ms}ms exceeds max {max_skew_ms}ms")]
+    FutureSkew { skew_ms: u64, max_skew_ms: u64 },
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PeerAnnouncement {
@@ -49,5 +64,31 @@ impl PeerAnnouncement {
         let sig = Signature::from_bytes(&sig_arr);
         vk.verify(&payload, &sig)
             .map_err(|_| IdentityError::SignatureVerificationFailed)
+    }
+
+    /// Verifies the announcement signature and ensures `timestamp_ms` is within
+    /// `max_age_ms` behind or `max_skew_ms` ahead of `now_ms`.
+    pub fn verify_within_window(
+        &self,
+        now_ms: u64,
+        max_age_ms: u64,
+        max_skew_ms: u64,
+    ) -> Result<(), AnnouncementError> {
+        self.verify()?;
+
+        let age_ms = now_ms.saturating_sub(self.timestamp_ms);
+        if age_ms > max_age_ms {
+            return Err(AnnouncementError::Expired { age_ms, max_age_ms });
+        }
+
+        let skew_ms = self.timestamp_ms.saturating_sub(now_ms);
+        if skew_ms > max_skew_ms {
+            return Err(AnnouncementError::FutureSkew {
+                skew_ms,
+                max_skew_ms,
+            });
+        }
+
+        Ok(())
     }
 }
