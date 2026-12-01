@@ -191,3 +191,51 @@ fn push_manifest(
     out.push(ChunkManifest::build(name, data, chunk)?);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_segment_rejects_separators_and_dot_segments() {
+        let p = Path::new("root/bad");
+        for bad in ["", ".", "..", "a/b", "a\\b", "a\0b"] {
+            assert!(matches!(
+                validate_segment(OsStr::new(bad), p),
+                Err(SyncError::InvalidPath(_))
+            ));
+        }
+        assert_eq!(validate_segment(OsStr::new("ok.txt"), p).unwrap(), "ok.txt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn normalize_relative_path_rejects_non_utf8_and_non_normal_components() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = Path::new("/mesh/root");
+        let non_utf8 = root.join(OsStr::from_bytes(b"bad\xff.txt"));
+        assert!(matches!(
+            normalize_relative_path(root, &non_utf8),
+            Err(SyncError::NonUtf8Path(_))
+        ));
+        assert!(matches!(
+            normalize_relative_path(root, Path::new("/mesh/other/a.txt")),
+            Err(SyncError::InvalidPath(_))
+        ));
+        assert!(matches!(
+            normalize_relative_path(root, &root.join("../escape.txt")),
+            Err(SyncError::InvalidPath(_))
+        ));
+    }
+
+    #[test]
+    fn push_manifest_rejects_duplicate_without_overwriting() {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        push_manifest("a/b.txt".into(), b"first", 1024, &mut seen, &mut out).unwrap();
+        let err = push_manifest("a/b.txt".into(), b"second", 1024, &mut seen, &mut out);
+        assert!(matches!(err, Err(SyncError::DuplicatePath(ref k)) if k == "a/b.txt"));
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0].total_size, 5);
+    }
+}
