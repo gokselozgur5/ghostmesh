@@ -1,4 +1,6 @@
 use super::manifest::{ChunkInfo, ChunkManifest, TransferError};
+use std::fs::File;
+use std::io::{Read, Seek, Write};
 
 #[derive(Clone, Debug)]
 pub struct TransferState {
@@ -67,6 +69,47 @@ impl TransferState {
         }
 
         Ok(output)
+    }
+}
+
+/// Streaming sink-backed transfer state writing verified chunks at offset.
+#[derive(Debug)]
+pub struct DiskTransferState<S = File> {
+    pub manifest: ChunkManifest,
+    received_mask: Vec<bool>,
+    sink: S,
+}
+
+impl<S: Read + Write + Seek> DiskTransferState<S> {
+    /// Wraps a seekable sink for bounded-memory chunk reassembly.
+    pub fn new(manifest: ChunkManifest, sink: S) -> Result<Self, TransferError> {
+        manifest.validate(u64::MAX)?;
+        let count = manifest.chunks.len();
+        Ok(Self {
+            manifest,
+            received_mask: vec![false; count],
+            sink,
+        })
+    }
+
+    pub fn is_chunk_received(&self, index: usize) -> bool {
+        self.received_mask.get(index).copied().unwrap_or(false)
+    }
+
+    pub fn missing_chunks(&self) -> Vec<usize> {
+        missing_indices(&self.received_mask)
+    }
+
+    pub fn is_complete(&self) -> bool {
+        self.received_mask.iter().all(|&r| r)
+    }
+
+    pub fn sink(&self) -> &S {
+        &self.sink
+    }
+
+    pub fn into_sink(self) -> S {
+        self.sink
     }
 }
 
