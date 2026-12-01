@@ -1,7 +1,9 @@
 use ghostmesh_core::crdt::HlcTimestamp;
 use ghostmesh_core::identity::PeerIdentity;
-use ghostmesh_net::node::{MeshNode, NodeError};
+use ghostmesh_net::handshake::server_handshake;
+use ghostmesh_net::node::{MeshNode, NodeError, NodeMessage};
 use std::collections::HashSet;
+use std::net::TcpListener;
 
 #[test]
 fn test_two_node_crdt_convergence() {
@@ -257,4 +259,30 @@ fn test_ping_peer_measures_rtt_and_enforces_allowlist() {
         .lock()
         .unwrap()
         .contains_key(&eve.peer_id()));
+}
+
+#[test]
+fn test_ping_peer_rejects_mismatched_pong_nonce() {
+    let mut rng = rand_core::OsRng;
+    let fake_id = PeerIdentity::generate(&mut rng);
+    let fake_pid = fake_id.peer_id();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut enc = server_handshake(stream, &fake_id, &mut rand_core::OsRng).unwrap();
+        let req: NodeMessage = serde_json::from_slice(&enc.recv_encrypted().unwrap()).unwrap();
+        if let NodeMessage::Ping { nonce } = req {
+            let bad = NodeMessage::Pong {
+                nonce: nonce.wrapping_add(1),
+            };
+            enc.send_encrypted(&serde_json::to_vec(&bad).unwrap())
+                .unwrap();
+        }
+    });
+    let client = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let err = client.ping_peer(addr).unwrap_err();
+    server.join().unwrap();
+    assert!(matches!(err, NodeError::Protocol(_)));
+    assert!(!client.peer_rtts.lock().unwrap().contains_key(&fake_pid));
 }
