@@ -128,16 +128,30 @@ pub fn run_sim_sync() {
     println!("sim-sync: E2EE handshake, CRDT sync & convergence verified successfully.");
 }
 
-pub fn run_pack(path_str: &str) {
-    let path = Path::new(path_str);
-    let data = fs::read(path).expect("failed to read file");
+fn exit_err(cmd: &str, err: impl std::fmt::Display) -> ! {
+    eprintln!("{cmd} failed: {err}");
+    std::process::exit(1);
+}
+
+fn utf8_file_name(path: &Path) -> Result<String, String> {
     let name = path
         .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("blob")
-        .to_string();
-    let manifest = ChunkManifest::build(name, &data, 64 * 1024).expect("build manifest");
-    let json = serde_json::to_string_pretty(&manifest).expect("serialize manifest");
+        .ok_or_else(|| format!("invalid file name in '{}'", path.display()))?;
+    name.to_str()
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| format!("non-UTF-8 file name in '{}'", path.display()))
+}
+
+fn pack_file(path: &Path) -> Result<String, String> {
+    let name = utf8_file_name(path)?;
+    let data = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let manifest =
+        ChunkManifest::build(name, &data, 64 * 1024).map_err(|e| format!("build manifest: {e}"))?;
+    serde_json::to_string_pretty(&manifest).map_err(|e| format!("serialize manifest: {e}"))
+}
+
+pub fn run_pack(path_str: &str) {
+    let json = pack_file(Path::new(path_str)).unwrap_or_else(|e| exit_err("pack", e));
     println!("{json}");
 }
 
