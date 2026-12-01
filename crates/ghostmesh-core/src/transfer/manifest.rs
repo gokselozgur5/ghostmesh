@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::io;
 use std::path::{Component, Path};
 use thiserror::Error;
 
@@ -22,6 +23,14 @@ pub enum TransferError {
     SizeExceedsLimit(u64, u64),
     #[error("corrupt or non-contiguous chunk list in manifest")]
     CorruptChunkList,
+    #[error("i/o error: {0}")]
+    Io(String),
+}
+
+impl From<io::Error> for TransferError {
+    fn from(err: io::Error) -> Self {
+        Self::Io(err.to_string())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,11 +52,7 @@ pub struct ChunkManifest {
 
 impl ChunkManifest {
     pub fn build(file_name: String, data: &[u8], chunk_size: usize) -> Result<Self, TransferError> {
-        let chunk_size = if chunk_size == 0 {
-            DEFAULT_CHUNK_SIZE
-        } else {
-            chunk_size
-        };
+        let chunk_size = normalize_chunk_size(chunk_size);
 
         if data.is_empty() {
             let root_hash = *blake3::hash(b"").as_bytes();
@@ -151,4 +156,12 @@ fn is_safe_relative_path(path: &str) -> bool {
         }
     }
     has_component
+}
+
+fn normalize_chunk_size(chunk_size: usize) -> usize {
+    if chunk_size == 0 {
+        DEFAULT_CHUNK_SIZE
+    } else {
+        chunk_size
+    }
 }
