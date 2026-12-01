@@ -7,6 +7,7 @@ use x25519_dalek::{EphemeralSecret, PublicKey as X25519PublicKey};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 const KDF_DOMAIN: &[u8] = b"ghostmesh-v1-x25519-chacha20poly1305";
+const REKEY_DOMAIN: &str = "ghostmesh-rekey-v1";
 
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum CryptoError {
@@ -117,6 +118,23 @@ impl SessionCipher {
     /// Returns the current key rotation epoch starting at `0`.
     pub fn epoch(&self) -> u64 {
         self.epoch
+    }
+
+    /// Derives the next session key via domain-separated BLAKE3, zeroizes the
+    /// prior key, resets the nonce counter, and increments the epoch.
+    pub fn rekey(&mut self, epoch_salt: &[u8]) {
+        let mut hasher = blake3::Hasher::new_derive_key(REKEY_DOMAIN);
+        hasher.update(&self.key.0);
+        hasher.update(&self.epoch.to_be_bytes());
+        hasher.update(epoch_salt);
+
+        let mut next_key = *hasher.finalize().as_bytes();
+        self.key.zeroize();
+        self.key.0.copy_from_slice(&next_key);
+        next_key.zeroize();
+
+        self.next_nonce = 0;
+        self.epoch = self.epoch.wrapping_add(1);
     }
 
     fn make_nonce(counter: u64) -> Nonce {
