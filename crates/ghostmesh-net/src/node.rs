@@ -1397,4 +1397,74 @@ mod tests {
         assert_eq!(attempts.load(Ordering::SeqCst), 2);
         assert_eq!(active_peers.load(Ordering::SeqCst), 0);
     }
+
+    #[test]
+    fn lru_bounds_enforce_peer_key_and_orset_caps() {
+        let mut rng = rand_core::OsRng;
+        let (p1, p2, p3) = (
+            PeerIdentity::generate(&mut rng).peer_id(),
+            PeerIdentity::generate(&mut rng).peer_id(),
+            PeerIdentity::generate(&mut rng).peer_id(),
+        );
+        let (rtts, order) = (Mutex::new(HashMap::new()), Mutex::new(VecDeque::new()));
+        record_peer_rtt(&rtts, &order, p1, 10, 2);
+        record_peer_rtt(&rtts, &order, p2, 20, 2);
+        record_peer_rtt(&rtts, &order, p1, 15, 2);
+        record_peer_rtt(&rtts, &order, p3, 30, 2);
+        let rg = rtts.lock().unwrap();
+        assert_eq!(rg.len(), 2);
+        assert!(rg.get(&p1) == Some(&15) && !rg.contains_key(&p2) && rg.get(&p3) == Some(&30));
+
+        let (digs, dord) = (Mutex::new(HashMap::new()), Mutex::new(VecDeque::new()));
+        let ts = HlcTimestamp::new(5, 0, p1);
+        let d_many = LwwDigest::from([("a".into(), ts), ("b".into(), ts), ("c".into(), ts)]);
+        record_peer_digest_with_limits(&digs, &dord, p1, &d_many, (2, 2));
+        record_peer_digest_with_limits(
+            &digs,
+            &dord,
+            p2,
+            &LwwDigest::from([("x".into(), ts)]),
+            (2, 2),
+        );
+        record_peer_digest_with_limits(
+            &digs,
+            &dord,
+            p1,
+            &LwwDigest::from([("c".into(), ts)]),
+            (2, 2),
+        );
+        record_peer_digest_with_limits(
+            &digs,
+            &dord,
+            p3,
+            &LwwDigest::from([("y".into(), ts)]),
+            (2, 2),
+        );
+        let dg = digs.lock().unwrap();
+        assert!(dg.len() == 2 && dg[&p1].len() == 2 && !dg.contains_key(&p2));
+
+        let target = Mutex::new(OrSet::new(p1));
+        let mut s1 = OrSet::new(p2);
+        s1.insert("x".into());
+        s1.insert("y".into());
+        merge_or_set_bounded(&target, s1.clone(), 2).unwrap();
+        merge_or_set_bounded(&target, s1, 2).unwrap();
+        let mut s2 = OrSet::new(p3);
+        s2.insert("z".into());
+        assert!(matches!(
+            merge_or_set_bounded(&target, s2, 2),
+            Err(NodeError::Protocol(_))
+        ));
+        let mut tombs = OrSet::new(p3);
+        for i in 0..3 {
+            let k = format!("t{i}");
+            tombs.insert(k.clone());
+            tombs.remove(&k);
+        }
+        assert!(matches!(
+            merge_or_set_bounded(&target, tombs, 2),
+            Err(NodeError::Protocol(_))
+        ));
+        assert_eq!(target.lock().unwrap().elements().len(), 2);
+    }
 }
