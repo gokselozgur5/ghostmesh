@@ -4,7 +4,8 @@ use crate::{
     identity::PeerId,
 };
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
 use std::{collections::BTreeSet, fs};
 use thiserror::Error;
 
@@ -135,10 +136,42 @@ fn walk(
         if meta.is_dir() {
             walk(root, &path, chunk, out)?;
         } else if meta.is_file() {
-            let rel = path.strip_prefix(root).unwrap_or(&path);
-            let name = rel.to_string_lossy().replace('\\', "/");
+            let name = normalize_relative_path(root, &path)?;
             out.push(ChunkManifest::build(name, &fs::read(&path)?, chunk)?);
         }
     }
     Ok(())
+}
+
+fn normalize_relative_path(root: &Path, path: &Path) -> Result<String, SyncError> {
+    let rel = path
+        .strip_prefix(root)
+        .map_err(|_| SyncError::InvalidPath(path.to_path_buf()))?;
+    let mut parts = Vec::new();
+    for component in rel.components() {
+        match component {
+            Component::Normal(seg) => parts.push(validate_segment(seg, path)?),
+            _ => return Err(SyncError::InvalidPath(path.to_path_buf())),
+        }
+    }
+    if parts.is_empty() {
+        return Err(SyncError::InvalidPath(path.to_path_buf()));
+    }
+    Ok(parts.join("/"))
+}
+
+fn validate_segment<'a>(seg: &'a OsStr, path: &Path) -> Result<&'a str, SyncError> {
+    let s = seg
+        .to_str()
+        .ok_or_else(|| SyncError::NonUtf8Path(path.to_path_buf()))?;
+    if s.is_empty()
+        || s == "."
+        || s == ".."
+        || s.contains('/')
+        || s.contains('\\')
+        || s.contains('\0')
+    {
+        return Err(SyncError::InvalidPath(path.to_path_buf()));
+    }
+    Ok(s)
 }
