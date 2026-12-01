@@ -39,16 +39,8 @@ fn test_three_node_multi_hop_crdt_convergence() {
     let ts_a = HlcTimestamp::new(100, 0, node_a.peer_id());
     let ts_c = HlcTimestamp::new(100, 0, node_c.peer_id());
 
-    node_a
-        .lww_map
-        .lock()
-        .unwrap()
-        .set("node_a_key".into(), "from_a".into(), ts_a);
-    node_c
-        .lww_map
-        .lock()
-        .unwrap()
-        .set("node_c_key".into(), "from_c".into(), ts_c);
+    node_a.set_lww("node_a_key".into(), "from_a".into(), ts_a);
+    node_c.set_lww("node_c_key".into(), "from_c".into(), ts_c);
 
     // Sync A <-> B
     node_a.sync_lww_with(node_b.local_addr()).unwrap();
@@ -57,13 +49,9 @@ fn test_three_node_multi_hop_crdt_convergence() {
     // Sync A <-> B again so A receives C's delta through B!
     node_a.sync_lww_with(node_b.local_addr()).unwrap();
 
-    let map_a = node_a.lww_map.lock().unwrap();
-    let map_b = node_b.lww_map.lock().unwrap();
-    let map_c = node_c.lww_map.lock().unwrap();
-
-    assert_eq!(map_a.get(&"node_c_key".to_string()).unwrap(), "from_c");
-    assert_eq!(map_b.get(&"node_a_key".to_string()).unwrap(), "from_a");
-    assert_eq!(map_c.get(&"node_a_key".to_string()).unwrap(), "from_a");
+    assert_eq!(node_a.get_lww("node_c_key").as_deref(), Some("from_c"));
+    assert_eq!(node_b.get_lww("node_a_key").as_deref(), Some("from_a"));
+    assert_eq!(node_c.get_lww("node_a_key").as_deref(), Some("from_a"));
 }
 
 #[test]
@@ -123,16 +111,11 @@ fn test_incremental_lww_sync_tracks_peer_digests() {
     let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
     let put = |n: &MeshNode, k: &str, v: &str, ms: u64| {
         let ts = HlcTimestamp::new(ms, 0, n.peer_id());
-        n.lww_map.lock().unwrap().set(k.into(), v.into(), ts);
+        n.set_lww(k.into(), v.into(), ts);
         ts
     };
-    let dig = |n: &MeshNode, peer, k: &str| {
-        n.peer_lww_digests
-            .lock()
-            .unwrap()
-            .get(&peer)
-            .and_then(|d| d.get(k).copied())
-    };
+    let dig =
+        |n: &MeshNode, peer, k: &str| n.peer_digest_snapshot(peer).and_then(|d| d.get(k).copied());
 
     let ts_100 = put(&node_a, "k1", "v1", 100);
     let ts_200 = put(&node_b, "k2", "v2", 200);
@@ -146,19 +129,10 @@ fn test_incremental_lww_sync_tracks_peer_digests() {
     let ts_300 = put(&node_b, "fresh_b", "new_b", 300);
     node_a.sync_lww_with(node_b.local_addr()).unwrap();
 
-    let map_a = node_a.lww_map.lock().unwrap();
-    let map_b = node_b.lww_map.lock().unwrap();
-    assert_eq!(
-        map_a.get(&"fresh_b".into()).map(String::as_str),
-        Some("new_b")
-    );
-    assert_eq!(map_a.get(&"late_b".to_string()).unwrap(), "keep");
-    assert_eq!(
-        map_b.get(&"fresh_a".into()).map(String::as_str),
-        Some("new_a")
-    );
-    assert_eq!(map_b.get(&"late_a".to_string()).unwrap(), "keep");
-    drop((map_a, map_b));
+    assert_eq!(node_a.get_lww("fresh_b").as_deref(), Some("new_b"));
+    assert_eq!(node_a.get_lww("late_b").as_deref(), Some("keep"));
+    assert_eq!(node_b.get_lww("fresh_a").as_deref(), Some("new_a"));
+    assert_eq!(node_b.get_lww("late_a").as_deref(), Some("keep"));
     assert_eq!(dig(&node_a, node_b.peer_id(), "fresh_b"), Some(ts_300));
     assert_eq!(dig(&node_a, node_b.peer_id(), "late_b"), Some(ts_150_b));
     assert_eq!(dig(&node_b, node_a.peer_id(), "fresh_a"), Some(ts_400));
