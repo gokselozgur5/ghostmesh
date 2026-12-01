@@ -263,3 +263,35 @@ pub fn advance_simulation(state: &mut MonitorState) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ghostmesh_core::identity::PeerIdentity;
+    use rand_core::OsRng;
+
+    #[test]
+    fn from_live_node_feeds_rtts_and_orset() {
+        let mut rng = OsRng;
+        let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+        let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+        let rtt = node_a.ping_peer(node_b.local_addr()).unwrap() as u32;
+        let disc = "f".repeat(64);
+        node_a.or_set.lock().unwrap().insert(disc.clone());
+
+        let st = MonitorState::from_live_node(&node_a, 7, 12);
+        let b_idx = st
+            .nodes
+            .iter()
+            .position(|n| n.id == node_b.peer_id().to_hex())
+            .unwrap();
+        let d_idx = st.nodes.iter().position(|n| n.id == disc).unwrap();
+        assert_eq!(st.nodes.len(), 3);
+        assert_eq!(st.nodes[0].status, NodeStatus::Online);
+        assert_eq!(st.nodes[0].active_links, 2);
+        assert_eq!(st.matrix[0][b_idx], Some(rtt));
+        assert_eq!(st.matrix[b_idx][0], Some(rtt));
+        assert_eq!(st.matrix[0][d_idx], None);
+        assert!(st.events[0].contains("orset:1") && st.events[0].contains("rtts:1"));
+    }
+}
