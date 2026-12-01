@@ -18,6 +18,22 @@ impl HlcTimestamp {
         }
     }
 
+    fn advance_step(physical_ms: u64, base_logical: u16, peer_id: PeerId) -> Option<Self> {
+        if let Some(logical) = base_logical.checked_add(1) {
+            Some(Self {
+                physical_ms,
+                logical,
+                peer_id,
+            })
+        } else {
+            physical_ms.checked_add(1).map(|physical_ms| Self {
+                physical_ms,
+                logical: 0,
+                peer_id,
+            })
+        }
+    }
+
     pub fn tick(&self, now_ms: u64, peer_id: PeerId) -> Self {
         if now_ms > self.physical_ms {
             Self {
@@ -26,17 +42,8 @@ impl HlcTimestamp {
                 peer_id,
             }
         } else {
-            let (logical, overflow) = self.logical.overflowing_add(1);
-            let physical_ms = if overflow {
-                self.physical_ms.saturating_add(1)
-            } else {
-                self.physical_ms
-            };
-            Self {
-                physical_ms,
-                logical,
-                peer_id,
-            }
+            Self::advance_step(self.physical_ms, self.logical, peer_id)
+                .unwrap_or_else(|| (*self).max(Self::new(u64::MAX, u16::MAX, peer_id)))
         }
     }
 
@@ -56,18 +63,11 @@ impl HlcTimestamp {
             };
         };
 
-        let (logical, overflow) = base_logical.overflowing_add(1);
-        let physical_ms = if overflow {
-            max_phys.saturating_add(1)
-        } else {
-            max_phys
-        };
-
-        Self {
-            physical_ms,
-            logical,
-            peer_id,
-        }
+        Self::advance_step(max_phys, base_logical, peer_id).unwrap_or_else(|| {
+            (*self)
+                .max(*remote)
+                .max(Self::new(u64::MAX, u16::MAX, peer_id))
+        })
     }
 }
 
