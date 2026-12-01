@@ -119,3 +119,33 @@ fn rekey_resets_nonce_and_keeps_peers_in_sync() {
     assert_eq!(n2, 0);
     assert_eq!(bob_rx.decrypt(n2, &ct2).unwrap(), b"epoch2-0");
 }
+
+#[test]
+fn rekey_forward_secrecy_rejects_prior_epoch_ciphertexts() {
+    let key = SessionKey([42u8; 32]);
+    let mut tx = SessionCipher::new(key.clone());
+    let mut rx = SessionCipher::new(key);
+
+    let (n0, ct0) = tx.encrypt(b"epoch 0 msg 0").unwrap();
+    let (n1, ct1) = tx.encrypt(b"epoch 0 msg 1").unwrap();
+    assert_eq!(rx.decrypt(n0, &ct0).unwrap(), b"epoch 0 msg 0");
+
+    tx.rekey(b"rotate");
+    rx.rekey(b"rotate");
+
+    assert_eq!(
+        rx.decrypt(n0, &ct0).unwrap_err(),
+        CryptoError::DecryptionFailed
+    );
+    assert_eq!(
+        rx.decrypt(n1, &ct1).unwrap_err(),
+        CryptoError::ReplayOrOutOfOrder(1, 0)
+    );
+
+    let (e1_n0, e1_ct0) = tx.encrypt(b"epoch 1 msg 0").unwrap();
+    assert_eq!(rx.decrypt(e1_n0, &e1_ct0).unwrap(), b"epoch 1 msg 0");
+    assert_eq!(
+        rx.decrypt(n1, &ct1).unwrap_err(),
+        CryptoError::DecryptionFailed
+    );
+}
