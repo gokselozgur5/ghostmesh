@@ -360,3 +360,49 @@ fn test_cli_sync_without_home_uses_ephemeral_peer_id() {
     let v2: serde_json::Value = serde_json::from_slice(&o2.stdout).unwrap();
     assert_ne!(v1["crdt"]["hlc"]["peer_id"], v2["crdt"]["hlc"]["peer_id"]);
 }
+
+fn assert_no_panic_fail(args: &[&str], expected_err: &str) {
+    let out = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(args)
+        .output()
+        .expect("run ghostmesh");
+    assert!(!out.status.success(), "expected failure for {args:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("panicked at"),
+        "panicked on {args:?}: {stderr}"
+    );
+    assert!(
+        stderr.contains(expected_err),
+        "missing '{expected_err}' in: {stderr}"
+    );
+}
+
+#[test]
+fn test_cli_repro_panics_in_pack_verify_send() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_repro27_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let m_path = base.join("missing.bin");
+    let m_str = m_path.to_str().unwrap();
+
+    assert_no_panic_fail(&["pack", m_str], "pack failed:");
+    assert_no_panic_fail(&["verify", m_str, m_str], "verify failed:");
+    assert_no_panic_fail(&["send", "not-an-addr", m_str], "send failed:");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_cli_repro_ignores_extra_args_and_bad_flags() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_repro27_args_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let d_str = base.to_str().unwrap();
+
+    assert_no_panic_fail(&["sync", d_str, "extra"], "Usage:");
+    assert_no_panic_fail(&["discover", "--timeout-ms", "nope", "--json"], "Usage:");
+    assert_no_panic_fail(&["discover", "--unknown"], "Usage:");
+    assert_no_panic_fail(&["tui", "--demo", "--ticks", "1", "--unknown"], "Usage:");
+    assert_no_panic_fail(&["keygen", "extra"], "Usage:");
+    let _ = std::fs::remove_dir_all(&base);
+}
