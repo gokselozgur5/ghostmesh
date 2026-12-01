@@ -1144,3 +1144,44 @@ fn test_cli_untrust_rejects_invalid_hex_and_unsafe_stores() {
     }
     let _ = std::fs::remove_dir_all(&cfg);
 }
+
+#[test]
+fn test_cli_inspect_text_and_json_output() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_inspect_ok_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (src, mf) = (base.join("blob.bin"), base.join("blob.json"));
+    std::fs::write(&src, vec![0x5Au8; 70_000]).unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    assert!(String::from_utf8_lossy(&run(&[]).stdout).contains("inspect <manifest> [--json]"));
+    let pack = run(&["pack", src.to_str().unwrap()]);
+    assert!(pack.status.success());
+    std::fs::write(&mf, &pack.stdout).unwrap();
+    let mf_arg = mf.to_str().unwrap();
+
+    let json = run(&["inspect", mf_arg, "--json"]);
+    assert!(json.status.success());
+    let val: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(val["file_name"], "blob.bin");
+    assert_eq!(val["total_size"], 70_000);
+    assert_eq!(val["chunk_size"], 65_536);
+    assert_eq!(val["chunk_count"], 2);
+    let root_hash = val["root_hash"].as_str().unwrap();
+    assert_eq!(root_hash.len(), 64);
+
+    let flag_first = run(&["inspect", "--json", mf_arg]);
+    assert!(flag_first.status.success() && flag_first.stdout == json.stdout);
+
+    let text = run(&["inspect", mf_arg]);
+    assert!(text.status.success());
+    let out = String::from_utf8_lossy(&text.stdout);
+    assert!(out.contains("file_name: blob.bin") && out.contains("total_size: 70000"));
+    assert!(out.contains("chunk_size: 65536") && out.contains("chunk_count: 2"));
+    assert!(out.contains(&format!("root_hash: {root_hash}")));
+    let _ = std::fs::remove_dir_all(&base);
+}
