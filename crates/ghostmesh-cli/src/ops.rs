@@ -278,6 +278,52 @@ pub fn run_verify(manifest_path: &str, file_path: &str) {
     println!("OK: File matches manifest root hash {hash}");
 }
 
+const MAX_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct InspectReport {
+    pub file_name: String,
+    pub total_size: u64,
+    pub chunk_size: usize,
+    pub chunk_count: usize,
+    pub root_hash: String,
+}
+
+fn read_manifest_bytes(path: &Path) -> Result<Vec<u8>, String> {
+    let file = fs::File::open(path).map_err(|e| format!("read manifest: {e}"))?;
+    let meta = file.metadata().map_err(|e| format!("stat manifest: {e}"))?;
+    if !meta.is_file() {
+        return Err("manifest is not a regular file".to_string());
+    }
+    if meta.len() > MAX_MANIFEST_BYTES {
+        return Err(format!("manifest exceeds {MAX_MANIFEST_BYTES} byte limit"));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read manifest: {e}"))?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(format!("manifest exceeds {MAX_MANIFEST_BYTES} byte limit"));
+    }
+    Ok(bytes)
+}
+
+pub fn inspect_manifest(path: &Path) -> Result<InspectReport, String> {
+    let bytes = read_manifest_bytes(path)?;
+    let manifest: ChunkManifest =
+        serde_json::from_slice(&bytes).map_err(|e| format!("parse manifest: {e}"))?;
+    manifest
+        .validate(u64::MAX)
+        .map_err(|e| format!("invalid manifest: {e}"))?;
+    Ok(InspectReport {
+        file_name: manifest.file_name,
+        total_size: manifest.total_size,
+        chunk_size: manifest.chunk_size,
+        chunk_count: manifest.chunks.len(),
+        root_hash: blake3::Hash::from(manifest.root_hash).to_hex().to_string(),
+    })
+}
+
 use ghostmesh_net::discovery::DiscoveryBeacon;
 use ghostmesh_net::node::{CompletedHandler, MeshNode, NodeError, MAX_TRANSFER_BYTES};
 
