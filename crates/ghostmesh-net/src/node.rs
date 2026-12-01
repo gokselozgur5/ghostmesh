@@ -593,6 +593,7 @@ impl MeshNode {
             states: Arc::clone(&transfer_states),
         };
         let mut pending_lww_known: Option<(LwwDigest, usize)> = None;
+        let mut pending_or_set: Option<Vec<u8>> = None;
         while !shutdown.load(Ordering::SeqCst) {
             let Ok(plaintext) = enc.recv_encrypted() else {
                 break;
@@ -604,6 +605,11 @@ impl MeshNode {
             if pending_lww_known.is_some() && !matches!(msg, NodeMessage::SyncLwwRequest { .. }) {
                 return Err(NodeError::Protocol(
                     "expected SyncLwwRequest continuation".into(),
+                ));
+            }
+            if pending_or_set.is_some() && !matches!(msg, NodeMessage::SyncOrSetChunk { .. }) {
+                return Err(NodeError::Protocol(
+                    "expected SyncOrSetChunk continuation".into(),
                 ));
             }
             match msg {
@@ -651,10 +657,27 @@ impl MeshNode {
                 }
                 NodeMessage::SyncOrSetRequest => {
                     let state = or_set.lock().unwrap().clone();
-                    send_msg(enc, &NodeMessage::SyncOrSetResponse { state })?;
+                    send_or_set_payload(enc, &state, false, Some(&shutdown))?;
                 }
                 NodeMessage::SyncOrSetResponse { state } => {
                     or_set.lock().unwrap().merge(state);
+                    send_msg(enc, &NodeMessage::Ack)?;
+                }
+                NodeMessage::SyncOrSetChunk { data, has_more } => {
+                    if data.is_empty() && has_more {
+                        return Err(NodeError::Protocol("empty SyncOrSetChunk".into()));
+                    }
+                    let mut buf = pending_or_set.take().unwrap_or_default();
+                    if buf.len() + data.len() > MAX_CRDT_SYNC_BYTES {
+                        return Err(NodeError::Protocol("oversized OrSet sync payload".into()));
+                    }
+                    buf.extend_from_slice(&data);
+                    if has_more {
+                        pending_or_set = Some(buf);
+                    } else {
+                        let state: OrSet<String> = serde_json::from_slice(&buf)?;
+                        or_set.lock().unwrap().merge(state);
+                    }
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SendFileManifest { manifest } => {
@@ -704,7 +727,6 @@ impl MeshNode {
                 }
                 NodeMessage::Ping { nonce } => send_msg(enc, &NodeMessage::Pong { nonce })?,
                 NodeMessage::TransferComplete { .. }
-                | NodeMessage::SyncOrSetChunk { .. }
                 | NodeMessage::Pong { .. }
                 | NodeMessage::Ack => {}
             }
