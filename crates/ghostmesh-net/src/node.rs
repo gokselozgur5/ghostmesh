@@ -12,6 +12,7 @@ pub const MAX_ACTIVE_TRANSFERS: usize = 64;
 pub const MAX_COMPLETED_FILES: usize = 64;
 pub const MAX_COMPLETED_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CONCURRENT_PEERS: usize = 64;
+pub const MAX_PEER_RTTS: usize = 256;
 pub const MAX_SYNC_BATCH_BYTES: usize = 1024 * 1024;
 pub const ORSET_CHUNK_RAW_BYTES: usize = 256 * 1024;
 pub const MAX_CRDT_SYNC_BYTES: usize = MAX_TRANSFER_BYTES as usize;
@@ -213,6 +214,42 @@ fn store_completed_with_limits(
 
 pub type LwwDigest = BTreeMap<String, HlcTimestamp>;
 type PeerDigests = HashMap<PeerId, LwwDigest>;
+
+fn touch_lru_peer<'a, V: Default>(
+    map: &'a mut HashMap<PeerId, V>,
+    order: &mut VecDeque<PeerId>,
+    peer: PeerId,
+    max_peers: usize,
+) -> &'a mut V {
+    let cap = max_peers.max(1);
+    if map.contains_key(&peer) {
+        order.retain(|p| *p != peer);
+    } else {
+        while map.len() >= cap {
+            if let Some(oldest) = order.pop_front() {
+                map.remove(&oldest);
+            } else if let Some(&any_peer) = map.keys().next() {
+                map.remove(&any_peer);
+            } else {
+                break;
+            }
+        }
+    }
+    order.push_back(peer);
+    map.entry(peer).or_default()
+}
+
+fn record_peer_rtt(
+    rtts: &Mutex<HashMap<PeerId, u64>>,
+    order: &Mutex<VecDeque<PeerId>>,
+    peer: PeerId,
+    rtt_ms: u64,
+    max_peers: usize,
+) {
+    let mut map = lock_recover(rtts);
+    let mut fifo = lock_recover(order);
+    *touch_lru_peer(&mut map, &mut fifo, peer, max_peers) = rtt_ms;
+}
 
 fn lww_summary(map: &LwwMap<String, String>) -> LwwDigest {
     map.entries()
@@ -416,6 +453,7 @@ pub struct MeshNode {
     pub completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     completed_order: Arc<Mutex<VecDeque<String>>>,
     pub peer_rtts: Arc<Mutex<HashMap<PeerId, u64>>>,
+    peer_rtt_order: Arc<Mutex<VecDeque<PeerId>>>,
     trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
     active_peers: Arc<AtomicUsize>,
     shutdown: Arc<AtomicBool>,
@@ -448,6 +486,7 @@ impl MeshNode {
         let completed_files = Arc::new(Mutex::new(HashMap::new()));
         let completed_order = Arc::new(Mutex::new(VecDeque::new()));
         let peer_rtts = Arc::new(Mutex::new(HashMap::new()));
+        let peer_rtt_order = Arc::new(Mutex::new(VecDeque::new()));
         let trusted_peers = Arc::new(Mutex::new(trusted_peers));
         let active_peers = Arc::new(AtomicUsize::new(0));
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -464,6 +503,7 @@ impl MeshNode {
             completed_files,
             completed_order,
             peer_rtts,
+            peer_rtt_order,
             trusted_peers,
             active_peers,
             shutdown,
@@ -1052,7 +1092,13 @@ impl MeshNode {
             }
             _ => return Err(NodeError::Protocol("expected Pong".into())),
         }
-        self.peer_rtts.lock().unwrap().insert(remote_peer, rtt_ms);
+        record_peer_rtt(
+            &self.peer_rtts,
+            &self.peer_rtt_order,
+            remote_peer,
+            rtt_ms,
+            MAX_PEER_RTTS,
+        );
         Ok(rtt_ms)
     }
 }
