@@ -1,6 +1,11 @@
 use crate::transfer::{ChunkManifest, TransferError};
-use std::fs;
+use crate::{
+    crdt::{HlcTimestamp, LwwMap, OrSet},
+    identity::PeerId,
+};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::{collections::BTreeSet, fs};
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -11,6 +16,51 @@ pub enum SyncError {
     Transfer(#[from] TransferError),
     #[error("path is not a directory: {0}")]
     NotADirectory(PathBuf),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncState {
+    pub hlc: HlcTimestamp,
+    pub file_hashes: LwwMap<String, String>,
+    pub active_files: OrSet<String>,
+}
+
+impl SyncState {
+    pub fn new(peer_id: PeerId) -> Self {
+        Self {
+            hlc: HlcTimestamp::new(0, 0, peer_id),
+            file_hashes: LwwMap::new(),
+            active_files: OrSet::new(peer_id),
+        }
+    }
+
+    pub fn from_manifests(peer_id: PeerId, manifests: &[ChunkManifest], now_ms: u64) -> Self {
+        let mut state = Self::new(peer_id);
+        state.apply_manifests(manifests, now_ms);
+        state
+    }
+
+    pub fn apply_manifests(&mut self, manifests: &[ChunkManifest], now_ms: u64) {
+        let peer = self.hlc.peer_id;
+        let present: BTreeSet<&str> = manifests.iter().map(|m| m.file_name.as_str()).collect();
+        for old in self.active_files.elements() {
+            if !present.contains(old.as_str()) {
+                self.active_files.remove(&old);
+                self.hlc = self.hlc.tick(now_ms, peer);
+                self.file_hashes.delete(old, self.hlc);
+            }
+        }
+        for m in manifests {
+            let hex = blake3::Hash::from(m.root_hash).to_hex().to_string();
+            if self.file_hashes.get(&m.file_name) != Some(&hex) {
+                self.hlc = self.hlc.tick(now_ms, peer);
+                self.file_hashes.set(m.file_name.clone(), hex, self.hlc);
+            }
+            if !self.active_files.contains(&m.file_name) {
+                self.active_files.insert(m.file_name.clone());
+            }
+        }
+    }
 }
 
 pub fn scan_directory(root: &Path, chunk_size: usize) -> Result<Vec<ChunkManifest>, SyncError> {
