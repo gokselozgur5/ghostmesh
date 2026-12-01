@@ -736,22 +736,44 @@ pub fn run_sync_with_options(
 pub const DEFAULT_BENCH_BYTES: usize = 1_048_576;
 pub const MAX_BENCH_BYTES: usize = 64 * 1024 * 1024;
 
-pub fn run_bench(bytes: usize, json: bool) {
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BenchReport {
+    pub bytes: usize,
+    pub blake3_ms: f64,
+    pub blake3_mb_s: f64,
+}
+
+fn throughput_mb_s(bytes: usize, elapsed: Duration) -> (f64, f64) {
+    let secs = elapsed.as_secs_f64().max(1e-9);
+    (secs * 1000.0, bytes as f64 / 1_000_000.0 / secs)
+}
+
+pub fn benchmark_pipelines(bytes: usize) -> Result<BenchReport, String> {
     if !(1..=MAX_BENCH_BYTES).contains(&bytes) {
-        exit_err("bench", format!("--bytes must be in 1..={MAX_BENCH_BYTES}"));
+        return Err(format!("--bytes must be in 1..={MAX_BENCH_BYTES}"));
     }
     let data: Vec<u8> = (0..bytes).map(|i| i.wrapping_mul(31) as u8).collect();
     let t0 = Instant::now();
     let mf = ChunkManifest::build("bench.bin".into(), &data, DEFAULT_CHUNK_SIZE)
-        .unwrap_or_else(|e| exit_err("bench", e));
+        .map_err(|e| format!("blake3 bench: {e}"))?;
     std::hint::black_box(&mf);
-    let secs = t0.elapsed().as_secs_f64().max(1e-9);
-    let (ms, mb_s) = (secs * 1000.0, bytes as f64 / 1_000_000.0 / secs);
+    let (blake3_ms, blake3_mb_s) = throughput_mb_s(bytes, t0.elapsed());
+    Ok(BenchReport {
+        bytes,
+        blake3_ms,
+        blake3_mb_s,
+    })
+}
+
+pub fn run_bench(bytes: usize, json: bool) {
+    let r = benchmark_pipelines(bytes).unwrap_or_else(|e| exit_err("bench", e));
     if json {
-        let out = serde_json::json!({ "bytes": bytes, "blake3_ms": ms, "blake3_mb_s": mb_s });
-        println!("{}", serde_json::to_string_pretty(&out).expect("json"));
+        println!("{}", serde_json::to_string_pretty(&r).expect("json"));
     } else {
-        println!("Bench ({bytes} bytes): blake3={ms:.3} ms ({mb_s:.2} MB/s)");
+        println!(
+            "Bench ({} bytes): blake3={:.3} ms ({:.2} MB/s)",
+            r.bytes, r.blake3_ms, r.blake3_mb_s
+        );
     }
 }
 
