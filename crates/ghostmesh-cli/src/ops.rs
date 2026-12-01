@@ -860,4 +860,36 @@ mod tests {
             .unwrap_err()
             .contains("size mismatch"));
     }
+
+    #[test]
+    fn read_sync_file_enforces_limits_and_symlink_guards() {
+        let base = std::env::temp_dir().join(format!("ghostmesh_sync_read_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("sub")).unwrap();
+        fs::write(base.join("sub/ok.txt"), b"hello").unwrap();
+        let ok_mf = ChunkManifest::build("sub/ok.txt".into(), b"hello", 64).unwrap();
+        assert_eq!(read_sync_file(&base, &ok_mf, 5).unwrap(), b"hello");
+        assert!(read_sync_file(&base, &ok_mf, 4)
+            .unwrap_err()
+            .contains("limit"));
+        fs::write(base.join("sub/ok.txt"), b"hello!").unwrap();
+        assert!(read_sync_file(&base, &ok_mf, 5)
+            .unwrap_err()
+            .contains("limit"));
+        let mut bad_mf = ok_mf.clone();
+        bad_mf.file_name = "../escape.txt".into();
+        assert!(read_sync_file(&base, &bad_mf, 16).is_err());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let secret = base.join("secret.txt");
+            fs::write(&secret, b"top").unwrap();
+            symlink(&secret, base.join("sub/link.txt")).unwrap();
+            let link_mf = ChunkManifest::build("sub/link.txt".into(), b"top", 64).unwrap();
+            assert!(read_sync_file(&base, &link_mf, 16)
+                .unwrap_err()
+                .contains("unsafe"));
+        }
+        let _ = fs::remove_dir_all(&base);
+    }
 }

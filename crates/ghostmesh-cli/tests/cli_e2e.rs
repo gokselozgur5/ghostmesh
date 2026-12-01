@@ -477,6 +477,20 @@ fn test_cli_rejects_bad_args_across_subcommands() {
         &["tui", "--ticks"],
         &["discover", "--timeout-ms"],
         &["sync", "--unknown"],
+        &["sync", ""],
+        &["sync", "d", "--push"],
+        &["sync", "d", "--push", ""],
+        &["sync", "d", "--push", "--json"],
+        &[
+            "sync",
+            "d",
+            "--push",
+            "127.0.0.1:9",
+            "--push",
+            "127.0.0.1:8",
+        ],
+        &["sync", "d", "--json", "--json"],
+        &["sync", "d", "--allow-untrusted", "--allow-untrusted"],
     ];
     for case in cases {
         assert_no_panic_fail(case, "Usage:");
