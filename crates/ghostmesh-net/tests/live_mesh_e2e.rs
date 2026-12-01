@@ -362,12 +362,12 @@ fn test_repro_leaked_transfer_dos_and_unknown_chunk_ack() {
         let _ = conn.recv_encrypted().unwrap();
     }
     for _ in 0..40 {
-        if recv.transfer_states.lock().unwrap().is_empty() {
+        if recv.active_transfer_snapshots().is_empty() {
             break;
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
-    assert!(recv.transfer_states.lock().unwrap().is_empty());
+    assert!(recv.active_transfer_snapshots().is_empty());
     legit
         .send_file_to(recv.local_addr(), "legit.bin", b"ok")
         .unwrap();
@@ -413,7 +413,7 @@ fn test_concurrent_peers_isolate_same_filename_transfers() {
 
     send_part(&mut sb, 1);
     assert_eq!(recv.completed_file_bytes("shared.bin").unwrap(), data_b);
-    assert!(recv.transfer_states.lock().unwrap().is_empty());
+    assert!(recv.active_transfer_snapshots().is_empty());
 }
 
 #[test]
@@ -626,10 +626,9 @@ fn test_repro_cross_session_transfer_eviction_race() {
     send(&mut s2, &chunk(1, vec![0xFF; man.chunks[1].length]));
     assert!(s2.recv_encrypted().is_err());
     assert!(recv
-        .transfer_states
-        .lock()
-        .unwrap()
-        .contains_key(&(peer.peer_id(), "race.bin".into())));
+        .active_transfer_snapshots()
+        .iter()
+        .any(|t| t.peer_id == peer.peer_id() && t.file_name == "race.bin"));
     let c1 = chunk(1, data[man.chunks[1].offset as usize..].to_vec());
     send(&mut s3, &c1);
     assert!(s3.recv_encrypted().is_err());
@@ -637,7 +636,7 @@ fn test_repro_cross_session_transfer_eviction_race() {
     let ack: NodeMessage = serde_json::from_slice(&s1.recv_encrypted().unwrap()).unwrap();
     assert!(matches!(ack, NodeMessage::Ack));
     assert_eq!(recv.completed_file_bytes("race.bin").unwrap(), data);
-    assert!(recv.transfer_states.lock().unwrap().is_empty());
+    assert!(recv.active_transfer_snapshots().is_empty());
 }
 
 #[test]
@@ -674,7 +673,7 @@ fn test_repro_zero_byte_manifest_active_transfer_race() {
     send(&mut s1, &NodeMessage::SendFileManifest { manifest: zero });
     let ack: NodeMessage = serde_json::from_slice(&s1.recv_encrypted().unwrap()).unwrap();
     assert!(matches!(ack, NodeMessage::Ack));
-    assert!(recv.transfer_states.lock().unwrap().is_empty());
+    assert!(recv.active_transfer_snapshots().is_empty());
     assert!(recv.completed_file_bytes("z.bin").unwrap().is_empty());
     let c0 = NodeMessage::SendFileChunk {
         file_name: "z.bin".into(),
@@ -725,10 +724,10 @@ fn test_peer_transfer_guard_drop_preserves_later_session() {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     assert_eq!(recv.active_peers(), 1);
-    assert_eq!(recv.transfer_states.lock().unwrap().len(), 1);
+    assert_eq!(recv.active_transfer_snapshots().len(), 1);
     tx(&mut s2, &chunk(1));
     assert_eq!(recv.completed_file_bytes("g.bin").unwrap(), data);
-    assert!(recv.transfer_states.lock().unwrap().is_empty());
+    assert!(recv.active_transfer_snapshots().is_empty());
 }
 
 #[test]
