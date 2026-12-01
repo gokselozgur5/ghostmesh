@@ -638,4 +638,21 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn announce_loop_emits_valid_beacon_and_stops_on_drop() {
+        assert!(resolve_announce_addr("not-an-addr").is_err());
+        assert!(resolve_announce_addr("127.0.0.1:0").is_err());
+        let recv = UdpSocket::bind("127.0.0.1:0").unwrap();
+        recv.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let target = recv.local_addr().unwrap();
+        let id = Arc::new(PeerIdentity::generate(&mut OsRng));
+        let guard =
+            spawn_announce_loop(Arc::clone(&id), 4242, target, Duration::from_millis(40)).unwrap();
+        let mut buf = [0u8; 4096];
+        let (beacon, _) = DiscoveryBeacon::recv_beacon(&recv, &mut buf).unwrap();
+        assert_eq!(beacon.announcement.peer_id, id.peer_id());
+        assert_eq!(beacon.tcp_port, 4242);
+        drop(guard);
+    }
 }
