@@ -13,6 +13,7 @@ pub const MAX_COMPLETED_FILES: usize = 64;
 pub const MAX_COMPLETED_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CONCURRENT_PEERS: usize = 64;
 pub const MAX_SYNC_BATCH_BYTES: usize = 1024 * 1024;
+pub const ORSET_CHUNK_RAW_BYTES: usize = 256 * 1024;
 pub const MAX_CRDT_SYNC_BYTES: usize = MAX_TRANSFER_BYTES as usize;
 pub const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -53,6 +54,10 @@ pub enum NodeMessage {
     SyncOrSetRequest,
     SyncOrSetResponse {
         state: OrSet<String>,
+    },
+    SyncOrSetChunk {
+        data: Vec<u8>,
+        has_more: bool,
     },
     SendFileManifest {
         manifest: ChunkManifest,
@@ -283,6 +288,68 @@ fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
         NodeMessage::Ack => Ok(()),
         _ => Err(NodeError::Protocol("expected Ack".into())),
     }
+}
+
+fn send_or_set_payload(
+    enc: &mut EncryptedStream,
+    state: &OrSet<String>,
+    ack_final: bool,
+    shutdown: Option<&AtomicBool>,
+) -> Result<(), NodeError> {
+    let encoded = serde_json::to_vec(state)?;
+    if encoded.len() + 128 <= MAX_SYNC_BATCH_BYTES {
+        let msg = NodeMessage::SyncOrSetResponse {
+            state: state.clone(),
+        };
+        send_msg(enc, &msg)?;
+        if ack_final {
+            expect_ack(enc)?;
+        }
+        return Ok(());
+    }
+    let chunks: Vec<&[u8]> = encoded.chunks(ORSET_CHUNK_RAW_BYTES).collect();
+    let total = chunks.len();
+    for (idx, chunk) in chunks.into_iter().enumerate() {
+        if shutdown.is_some_and(|s| s.load(Ordering::SeqCst)) {
+            return Ok(());
+        }
+        let has_more = idx + 1 < total;
+        let msg = NodeMessage::SyncOrSetChunk {
+            data: chunk.to_vec(),
+            has_more,
+        };
+        send_msg(enc, &msg)?;
+        if has_more || ack_final {
+            expect_ack(enc)?;
+        }
+    }
+    Ok(())
+}
+
+fn recv_or_set_payload(enc: &mut EncryptedStream) -> Result<OrSet<String>, NodeError> {
+    let (mut buf, mut has_more) = match recv_msg(enc)? {
+        NodeMessage::SyncOrSetResponse { state } => return Ok(state),
+        NodeMessage::SyncOrSetChunk { data, has_more } => {
+            if (data.is_empty() && has_more) || data.len() > MAX_CRDT_SYNC_BYTES {
+                return Err(NodeError::Protocol("invalid SyncOrSetChunk".into()));
+            }
+            (data, has_more)
+        }
+        _ => return Err(NodeError::Protocol("expected SyncOrSetResponse".into())),
+    };
+    while has_more {
+        send_msg(enc, &NodeMessage::Ack)?;
+        let (data, more) = match recv_msg(enc)? {
+            NodeMessage::SyncOrSetChunk { data, has_more } => (data, has_more),
+            _ => return Err(NodeError::Protocol("expected SyncOrSetChunk".into())),
+        };
+        if (data.is_empty() && more) || buf.len() + data.len() > MAX_CRDT_SYNC_BYTES {
+            return Err(NodeError::Protocol("oversized OrSet sync payload".into()));
+        }
+        buf.extend_from_slice(&data);
+        has_more = more;
+    }
+    Ok(serde_json::from_slice(&buf)?)
 }
 
 pub struct MeshNode {
@@ -637,6 +704,7 @@ impl MeshNode {
                 }
                 NodeMessage::Ping { nonce } => send_msg(enc, &NodeMessage::Pong { nonce })?,
                 NodeMessage::TransferComplete { .. }
+                | NodeMessage::SyncOrSetChunk { .. }
                 | NodeMessage::Pong { .. }
                 | NodeMessage::Ack => {}
             }
@@ -733,22 +801,14 @@ impl MeshNode {
     pub fn sync_or_set_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
         let mut enc = self.connect_peer(peer_addr)?;
         send_msg(&mut enc, &NodeMessage::SyncOrSetRequest)?;
-        let remote_state = match recv_msg(&mut enc)? {
-            NodeMessage::SyncOrSetResponse { state } => state,
-            _ => return Err(NodeError::Protocol("expected SyncOrSetResponse".into())),
-        };
+        let remote_state = recv_or_set_payload(&mut enc)?;
         let my_state = {
             let mut guard = self.or_set.lock().unwrap();
             let local = guard.clone();
             guard.merge(remote_state);
             local
         };
-        send_msg(
-            &mut enc,
-            &NodeMessage::SyncOrSetResponse { state: my_state },
-        )?;
-        expect_ack(&mut enc)?;
-        Ok(())
+        send_or_set_payload(&mut enc, &my_state, true, None)
     }
 
     pub fn send_file_to(
