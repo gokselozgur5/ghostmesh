@@ -839,6 +839,54 @@ pub fn run_bench(bytes: usize, json: bool) {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct StatusReport {
+    pub config_dir: String,
+    pub initialized: bool,
+    pub peer_id: Option<String>,
+    pub trust_configured: bool,
+    pub trusted_peers: Vec<String>,
+    pub trusted_count: usize,
+}
+
+pub fn status_report(dir: &Path) -> Result<StatusReport, String> {
+    let peer_id = crate::config::load_peer_id(dir)?.map(|id| id.to_hex());
+    let (trust_configured, mut trusted_peers) = match crate::config::load_trusted_peers(dir) {
+        Ok(peers) => (true, peers.into_iter().map(|p| p.to_hex()).collect()),
+        Err(e) if e.starts_with("trust store not found at ") => (false, Vec::new()),
+        Err(e) => return Err(e),
+    };
+    trusted_peers.sort();
+    Ok(StatusReport {
+        config_dir: dir.display().to_string(),
+        initialized: peer_id.is_some(),
+        peer_id,
+        trust_configured,
+        trusted_count: trusted_peers.len(),
+        trusted_peers,
+    })
+}
+
+pub fn run_status(json: bool) {
+    let dir = crate::config::config_dir().unwrap_or_else(|e| exit_err("status", e));
+    let r = status_report(&dir).unwrap_or_else(|e| exit_err("status", e));
+    if json {
+        println!("{}", serde_json::to_string_pretty(&r).expect("json"));
+        return;
+    }
+    let peer = r.peer_id.as_deref().unwrap_or("uninitialized");
+    println!("config_dir: {}", r.config_dir);
+    println!("initialized: {}\npeer_id: {peer}", r.initialized);
+    if !r.trust_configured {
+        println!("trusted_peers: unconfigured (0)");
+        return;
+    }
+    println!("trusted_peers: {}", r.trusted_count);
+    for p in &r.trusted_peers {
+        println!("  {p}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
