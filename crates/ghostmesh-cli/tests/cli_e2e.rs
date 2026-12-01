@@ -452,6 +452,9 @@ fn test_cli_rejects_bad_args_across_subcommands() {
     let cases: &[&[&str]] = &[
         &["init", "--unknown"],
         &["trust", "aa", "extra"],
+        &["untrust"],
+        &["untrust", "aa", "extra"],
+        &["untrust", "--flag"],
         &["pack", "a", "extra"],
         &["verify", "a", "b", "extra"],
         &["listen", "127.0.0.1:0", "extra"],
@@ -1099,4 +1102,45 @@ fn test_cli_untrust_revokes_trusted_peer_and_blocks_send() {
     let _ = (c2.kill(), c2.wait());
     assert!(!denied.status.success());
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_cli_untrust_rejects_invalid_hex_and_unsafe_stores() {
+    let cfg = std::env::temp_dir().join(format!("ghostmesh_untrust_err_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&cfg);
+    std::fs::create_dir_all(&cfg).unwrap();
+
+    let peer = "aa".repeat(32);
+    for bad in ["not-hex", ""] {
+        let out = run_cfg(&cfg, &["untrust", bad]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("untrust failed:"));
+    }
+    let no_home = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(["untrust", &peer])
+        .env_remove("GHOSTMESH_CONFIG_DIR")
+        .env_remove("HOME")
+        .output()
+        .unwrap();
+    assert_eq!(no_home.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&no_home.stderr).contains("untrust failed:"));
+
+    std::fs::write(cfg.join("trusted_peers.json"), "{bad").unwrap();
+    let corrupt = run_cfg(&cfg, &["untrust", &peer]);
+    assert_eq!(corrupt.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&corrupt.stderr).contains("untrust failed:"));
+
+    #[cfg(unix)]
+    {
+        std::fs::remove_file(cfg.join("trusted_peers.json")).unwrap();
+        let victim = cfg.join("victim.json");
+        let body = format!("[\"{peer}\"]\n");
+        std::fs::write(&victim, &body).unwrap();
+        std::os::unix::fs::symlink(&victim, cfg.join("trusted_peers.json")).unwrap();
+        let sym = run_cfg(&cfg, &["untrust", &peer]);
+        assert_eq!(sym.status.code(), Some(1));
+        assert!(String::from_utf8_lossy(&sym.stderr).contains("untrust failed:"));
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), body);
+    }
+    let _ = std::fs::remove_dir_all(&cfg);
 }
