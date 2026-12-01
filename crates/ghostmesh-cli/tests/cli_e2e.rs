@@ -185,6 +185,7 @@ fn test_cli_sync_and_json() {
     assert_eq!(val["manifests"][0]["file_name"], "nested/alpha.txt");
     assert_eq!(val["manifests"][1]["file_name"], "root.bin");
     assert!(val["crdt"]["file_hashes"]["entries"]["nested/alpha.txt"]["value"].is_string());
+    assert!(val.get("pushed").is_none());
 
     let missing = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
         .args(["sync", dir.join("missing").to_str().unwrap()])
@@ -775,5 +776,56 @@ fn test_cli_sync_push_nested_dir_against_listen_out_dir() {
     wait_for_file(&out.join("nested/sub/deep.bin"), &deep);
     wait_for_file(&out.join("nested/empty.txt"), b"");
     let _ = (child.kill(), child.wait());
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_cli_sync_push_crdt_convergence_and_fail_closed_errors() {
+    use ghostmesh_core::identity::PeerIdentity;
+    use ghostmesh_net::node::MeshNode;
+    let base = std::env::temp_dir().join(format!("ghostmesh_sync_sec_{}", std::process::id()));
+    let (cfg, src) = (base.join("cfg"), base.join("src"));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("sub/note.txt"), b"crdt-sync").unwrap();
+    let s = src.to_str().unwrap();
+    assert_no_panic_fail(&["sync", s, "--push", "not-an-addr"], "sync failed:");
+    assert_no_panic_fail(&["sync", s, "--push", "127.0.0.1:0"], "sync failed:");
+
+    init_peer(&cfg);
+    let no_trust = run_cfg(&cfg, &["sync", s, "--push", "127.0.0.1:9"]);
+    assert!(!no_trust.status.success());
+    assert!(String::from_utf8_lossy(&no_trust.stderr).contains("trust"));
+
+    let peer =
+        MeshNode::bind(PeerIdentity::generate(&mut rand_core::OsRng), "127.0.0.1:0").unwrap();
+    let addr = peer.local_addr().to_string();
+    let ok = run_cfg(&cfg, &["sync", s, "--push", &addr, "--allow-untrusted"]);
+    assert!(
+        ok.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let out = String::from_utf8_lossy(&ok.stdout);
+    assert!(out.contains(&format!("Pushed to {addr}: 1 file(s), 9 byte(s)")));
+    assert!(peer
+        .lww_map
+        .lock()
+        .unwrap()
+        .get(&"sub/note.txt".to_string())
+        .is_some());
+    assert!(peer
+        .or_set
+        .lock()
+        .unwrap()
+        .contains(&"sub/note.txt".to_string()));
+    assert_eq!(
+        peer.completed_files
+            .lock()
+            .unwrap()
+            .get("sub/note.txt")
+            .unwrap(),
+        b"crdt-sync"
+    );
     let _ = std::fs::remove_dir_all(&base);
 }
