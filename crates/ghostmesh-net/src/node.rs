@@ -109,6 +109,7 @@ struct SessionState {
     completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     completed_order: Arc<Mutex<VecDeque<String>>>,
     peer_digests: Arc<Mutex<PeerDigests>>,
+    shutdown: Arc<AtomicBool>,
 }
 
 fn store_completed_with_limits(
@@ -277,6 +278,7 @@ impl MeshNode {
             completed_files: Arc::clone(&self.completed_files),
             completed_order: Arc::clone(&self.completed_order),
             peer_digests: Arc::clone(&self.peer_lww_digests),
+            shutdown: Arc::clone(&self.shutdown),
         }
     }
 
@@ -325,6 +327,9 @@ impl MeshNode {
     ) {
         std::thread::spawn(move || {
             let _guard = slot_guard;
+            if state.shutdown.load(Ordering::SeqCst) {
+                return;
+            }
             let mut rng = rand_core::OsRng;
             let allowed = trusted_peers.lock().unwrap().clone();
             if let Ok(mut enc) = crate::handshake::server_handshake_with_allowlist(
@@ -333,7 +338,9 @@ impl MeshNode {
                 &mut rng,
                 allowed.as_ref(),
             ) {
-                let _ = Self::handle_peer_session(&mut enc, state);
+                if !state.shutdown.load(Ordering::SeqCst) {
+                    let _ = Self::handle_peer_session(&mut enc, state);
+                }
             }
         });
     }
@@ -383,13 +390,20 @@ impl MeshNode {
             completed_files,
             completed_order,
             peer_digests,
+            shutdown,
         } = state;
         let mut transfer_guard = PeerTransferGuard {
             peer: remote_peer,
             names: HashSet::new(),
             states: Arc::clone(&transfer_states),
         };
-        while let Ok(plaintext) = enc.recv_encrypted() {
+        while !shutdown.load(Ordering::SeqCst) {
+            let Ok(plaintext) = enc.recv_encrypted() else {
+                break;
+            };
+            if shutdown.load(Ordering::SeqCst) {
+                break;
+            }
             let msg: NodeMessage = serde_json::from_slice(&plaintext)?;
             match msg {
                 NodeMessage::SyncLwwRequest { known } => {
