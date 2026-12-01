@@ -165,13 +165,13 @@ impl Drop for PeerTransferGuard {
         if self.names.is_empty() {
             return;
         }
-        if let (Ok(mut states), Ok(mut owners)) = (self.states.lock(), self.owners.lock()) {
-            for name in self.names.drain() {
-                let key = (self.peer, name);
-                if owners.get(&key).copied() == Some(self.session_id) {
-                    owners.remove(&key);
-                    states.remove(&key);
-                }
+        let mut states = lock_recover(&self.states);
+        let mut owners = lock_recover(&self.owners);
+        for name in self.names.drain() {
+            let key = (self.peer, name);
+            if owners.get(&key).copied() == Some(self.session_id) {
+                owners.remove(&key);
+                states.remove(&key);
             }
         }
     }
@@ -303,9 +303,7 @@ fn lww_delta_against(map: &LwwMap<String, String>, known: &LwwDigest) -> LwwMap<
 }
 
 fn peer_digest(digests: &Mutex<PeerDigests>, peer: PeerId) -> LwwDigest {
-    digests
-        .lock()
-        .unwrap()
+    lock_recover(digests)
         .get(&peer)
         .cloned()
         .unwrap_or_default()
@@ -611,11 +609,11 @@ impl MeshNode {
     }
 
     pub fn set_trusted_peers(&self, trusted_peers: Option<HashSet<PeerId>>) {
-        *self.trusted_peers.lock().unwrap() = trusted_peers;
+        *lock_recover(&self.trusted_peers) = trusted_peers;
     }
 
     pub fn trusted_peers(&self) -> Option<HashSet<PeerId>> {
-        self.trusted_peers.lock().unwrap().clone()
+        lock_recover(&self.trusted_peers).clone()
     }
 
     pub fn shutdown(&self) {
@@ -850,8 +848,8 @@ impl MeshNode {
         let (peer, name, idx, data) = chunk;
         let key = (peer, name.to_string());
         let completed_state = {
-            let mut states = xfer.lock().unwrap();
-            let mut owner_map = owners.lock().unwrap();
+            let mut states = lock_recover(xfer);
+            let mut owner_map = lock_recover(owners);
             let Some(state) = states.get_mut(&key) else {
                 return Err(NodeError::Protocol(format!("unknown transfer: {name}")));
             };
@@ -939,7 +937,7 @@ impl MeshNode {
                         return Err(NodeError::Protocol("oversized LWW digest payload".into()));
                     }
                     {
-                        let map = lww_map.lock().unwrap();
+                        let map = lock_recover(&lww_map);
                         for (k, ts) in known {
                             if map.get_entry(&k).is_some() {
                                 acc.entry(k).and_modify(|c| *c = (*c).max(ts)).or_insert(ts);
@@ -952,7 +950,7 @@ impl MeshNode {
                         continue;
                     }
                     record_peer_digest(&peer_digests, &peer_digest_order, remote_peer, &acc);
-                    let delta = lww_delta_against(&lww_map.lock().unwrap(), &acc);
+                    let delta = lww_delta_against(&lock_recover(&lww_map), &acc);
                     let batches = split_lww_map_batches(&delta, MAX_SYNC_BATCH_BYTES)?;
                     let total = batches.len();
                     for (idx, batch) in batches.into_iter().enumerate() {
@@ -972,12 +970,12 @@ impl MeshNode {
                 }
                 NodeMessage::SyncLwwResponse { delta, .. } => {
                     let summary = lww_summary(&delta);
-                    lww_map.lock().unwrap().merge(delta);
+                    lock_recover(&lww_map).merge(delta);
                     record_peer_digest(&peer_digests, &peer_digest_order, remote_peer, &summary);
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SyncOrSetRequest => {
-                    let state = or_set.lock().unwrap().clone();
+                    let state = lock_recover(&or_set).clone();
                     send_or_set_payload(enc, &state, false, Some(&shutdown))?;
                 }
                 NodeMessage::SyncOrSetResponse { state } => {
@@ -1007,8 +1005,8 @@ impl MeshNode {
                     let key = (remote_peer, name.clone());
                     if manifest.total_size == 0 {
                         {
-                            let mut states = transfer_states.lock().unwrap();
-                            let mut owners = transfer_owners.lock().unwrap();
+                            let mut states = lock_recover(&transfer_states);
+                            let mut owners = lock_recover(&transfer_owners);
                             if states.contains_key(&key)
                                 && owners.get(&key).copied() != Some(session_id)
                             {
@@ -1026,8 +1024,8 @@ impl MeshNode {
                     } else {
                         let new_state = TransferState::new(manifest)?;
                         {
-                            let mut states = transfer_states.lock().unwrap();
-                            let mut owners = transfer_owners.lock().unwrap();
+                            let mut states = lock_recover(&transfer_states);
+                            let mut owners = lock_recover(&transfer_owners);
                             if states.contains_key(&key)
                                 && owners.get(&key).copied() != Some(session_id)
                             {
@@ -1095,7 +1093,7 @@ impl MeshNode {
     pub fn sync_lww_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
         let mut enc = self.connect_peer(peer_addr)?;
         let peer = enc.remote_peer();
-        let known = lww_summary(&self.lww_map.lock().unwrap());
+        let known = lww_summary(&lock_recover(&self.lww_map));
         let known_batches = split_lww_digest_batches(&known, MAX_SYNC_BATCH_BYTES)?;
         let req_total = known_batches.len();
         for (idx, batch) in known_batches.into_iter().enumerate() {
@@ -1139,7 +1137,7 @@ impl MeshNode {
         );
         let peer_known = peer_digest(&self.peer_lww_digests, peer);
         let my_delta = {
-            let mut guard = self.lww_map.lock().unwrap();
+            let mut guard = lock_recover(&self.lww_map);
             let local_delta = lww_delta_against(&guard, &peer_known);
             guard.merge(delta);
             local_delta
