@@ -12,6 +12,8 @@ pub const MAX_ACTIVE_TRANSFERS: usize = 64;
 pub const MAX_COMPLETED_FILES: usize = 64;
 pub const MAX_COMPLETED_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CONCURRENT_PEERS: usize = 64;
+pub const MAX_SYNC_BATCH_BYTES: usize = 1024 * 1024;
+pub const MAX_CRDT_SYNC_BYTES: usize = MAX_TRANSFER_BYTES as usize;
 pub const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Error)]
@@ -43,6 +45,8 @@ pub enum NodeMessage {
     },
     SyncLwwResponse {
         delta: LwwMap<String, String>,
+        #[serde(default)]
+        has_more: bool,
     },
     SyncOrSetRequest,
     SyncOrSetResponse {
@@ -188,6 +192,66 @@ fn record_peer_digest(digests: &Mutex<PeerDigests>, peer: PeerId, incoming: &Lww
             .and_modify(|cur| *cur = (*cur).max(ts))
             .or_insert(ts);
     }
+}
+
+struct ByteCounter(usize);
+
+impl io::Write for ByteCounter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 += buf.len();
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn json_byte_len<T: Serialize>(value: &T) -> Result<usize, NodeError> {
+    let mut counter = ByteCounter(0);
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
+}
+
+fn batch_entries<I, K, V, C, F>(iter: I, max_bytes: usize, mut push: F) -> Result<Vec<C>, NodeError>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: Serialize,
+    V: Serialize,
+    C: Default,
+    F: FnMut(&mut C, K, V),
+{
+    let budget = max_bytes.saturating_sub(128).max(1);
+    let (mut batches, mut cur, mut bytes, mut count) = (Vec::new(), C::default(), 0usize, 0usize);
+    for (k, v) in iter {
+        let entry_bytes = json_byte_len(&(&k, &v))? + 1;
+        if count > 0 && bytes + entry_bytes > budget {
+            batches.push(std::mem::take(&mut cur));
+            bytes = 0;
+            count = 0;
+        }
+        push(&mut cur, k, v);
+        bytes += entry_bytes;
+        count += 1;
+    }
+    if count > 0 || batches.is_empty() {
+        batches.push(cur);
+    }
+    Ok(batches)
+}
+
+fn split_lww_map_batches(
+    map: &LwwMap<String, String>,
+    max_bytes: usize,
+) -> Result<Vec<LwwMap<String, String>>, NodeError> {
+    batch_entries(
+        map.entries().iter().map(|(k, e)| (k.clone(), e.clone())),
+        max_bytes,
+        |b: &mut LwwMap<String, String>, k, e| match e.value {
+            Some(v) => b.set(k, v, e.timestamp),
+            None => b.delete(k, e.timestamp),
+        },
+    )
 }
 
 fn send_msg(enc: &mut EncryptedStream, msg: &NodeMessage) -> Result<(), NodeError> {
@@ -458,9 +522,13 @@ impl MeshNode {
                 NodeMessage::SyncLwwRequest { known } => {
                     record_peer_digest(&peer_digests, remote_peer, &known);
                     let delta = lww_delta_against(&lww_map.lock().unwrap(), &known);
-                    send_msg(enc, &NodeMessage::SyncLwwResponse { delta })?;
+                    let resp = NodeMessage::SyncLwwResponse {
+                        delta,
+                        has_more: false,
+                    };
+                    send_msg(enc, &resp)?;
                 }
-                NodeMessage::SyncLwwResponse { delta } => {
+                NodeMessage::SyncLwwResponse { delta, .. } => {
                     let summary = lww_summary(&delta);
                     lww_map.lock().unwrap().merge(delta);
                     record_peer_digest(&peer_digests, remote_peer, &summary);
@@ -556,7 +624,7 @@ impl MeshNode {
         let known = lww_summary(&self.lww_map.lock().unwrap());
         send_msg(&mut enc, &NodeMessage::SyncLwwRequest { known })?;
         let delta = match recv_msg(&mut enc)? {
-            NodeMessage::SyncLwwResponse { delta } => delta,
+            NodeMessage::SyncLwwResponse { delta, .. } => delta,
             _ => return Err(NodeError::Protocol("expected SyncLwwResponse".into())),
         };
         record_peer_digest(&self.peer_lww_digests, peer, &lww_summary(&delta));
@@ -567,10 +635,19 @@ impl MeshNode {
             guard.merge(delta);
             local_delta
         };
-        let pushed_summary = lww_summary(&my_delta);
-        send_msg(&mut enc, &NodeMessage::SyncLwwResponse { delta: my_delta })?;
-        expect_ack(&mut enc)?;
-        record_peer_digest(&self.peer_lww_digests, peer, &pushed_summary);
+        let batches = split_lww_map_batches(&my_delta, MAX_SYNC_BATCH_BYTES)?;
+        let total = batches.len();
+        for (idx, batch) in batches.into_iter().enumerate() {
+            let has_more = idx + 1 < total;
+            let pushed_summary = lww_summary(&batch);
+            let msg = NodeMessage::SyncLwwResponse {
+                delta: batch,
+                has_more,
+            };
+            send_msg(&mut enc, &msg)?;
+            expect_ack(&mut enc)?;
+            record_peer_digest(&self.peer_lww_digests, peer, &pushed_summary);
+        }
         Ok(())
     }
 
