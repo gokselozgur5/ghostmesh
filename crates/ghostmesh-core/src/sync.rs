@@ -59,21 +59,42 @@ impl SyncState {
         }
     }
 
-    pub fn apply_manifests(&mut self, manifests: &[ChunkManifest], now_ms: u64) {
+    /// Advances `self.hlc` strictly past any existing entry timestamp for `key`.
+    fn next_hlc_for_key(&mut self, key: &String, now_ms: u64) -> HlcTimestamp {
         let peer = self.hlc.peer_id;
+        if let Some(existing) = self.file_hashes.get_entry(key) {
+            if existing.timestamp >= self.hlc {
+                self.hlc = self.hlc.merge(&existing.timestamp, now_ms, peer);
+                return self.hlc;
+            }
+        }
+        self.hlc = self.hlc.tick(now_ms, peer);
+        self.hlc
+    }
+
+    pub fn apply_manifests(&mut self, manifests: &[ChunkManifest], now_ms: u64) {
         let present: BTreeSet<&str> = manifests.iter().map(|m| m.file_name.as_str()).collect();
+        let mut to_delete = BTreeSet::new();
         for old in self.active_files.elements() {
             if !present.contains(old.as_str()) {
                 self.active_files.remove(&old);
-                self.hlc = self.hlc.tick(now_ms, peer);
-                self.file_hashes.delete(old, self.hlc);
+                to_delete.insert(old);
             }
+        }
+        for (key, entry) in self.file_hashes.entries() {
+            if entry.value.is_some() && !present.contains(key.as_str()) {
+                to_delete.insert(key.clone());
+            }
+        }
+        for old in to_delete {
+            let ts = self.next_hlc_for_key(&old, now_ms);
+            self.file_hashes.delete(old, ts);
         }
         for m in manifests {
             let hex = blake3::Hash::from(m.root_hash).to_hex().to_string();
             if self.file_hashes.get(&m.file_name) != Some(&hex) {
-                self.hlc = self.hlc.tick(now_ms, peer);
-                self.file_hashes.set(m.file_name.clone(), hex, self.hlc);
+                let ts = self.next_hlc_for_key(&m.file_name, now_ms);
+                self.file_hashes.set(m.file_name.clone(), hex, ts);
             }
             if !self.active_files.contains(&m.file_name) {
                 self.active_files.insert(m.file_name.clone());
