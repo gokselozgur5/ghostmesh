@@ -17,6 +17,7 @@ Network commands (`listen`, `send`, and `sync --push`) are fail-closed by defaul
 ```bash
 ghostmesh init [--force]               # Initialize or reload persistent Ed25519 identity
 ghostmesh trust <peer_id_hex>          # Add a peer ID to trusted_peers.json
+ghostmesh untrust <peer_id_hex>        # Remove a peer ID from trusted_peers.json
 ghostmesh status [--json]              # Show local peer_id, config_dir, and trust store state
 ```
 

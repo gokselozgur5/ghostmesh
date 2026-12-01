@@ -22,6 +22,10 @@ fn main() {
     match args[1].as_str() {
         "init" => run_init_cmd(&args[2..]),
         "trust" => ops::run_trust(expect_one_arg(&args[2..], "ghostmesh trust <peer_id_hex>")),
+        "untrust" => ops::run_untrust(expect_one_arg(
+            &args[2..],
+            "ghostmesh untrust <peer_id_hex>",
+        )),
         "status" => run_status_cmd(&args[2..]),
         "keygen" => {
             expect_no_args(&args[2..], "ghostmesh keygen");

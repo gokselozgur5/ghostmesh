@@ -20,6 +20,7 @@ pub fn print_usage() {
     println!("Commands:");
     println!("  init [--force]               Initialize persistent Ed25519 identity");
     println!("  trust <peer_id_hex>          Add a trusted peer ID to trust store");
+    println!("  untrust <peer_id_hex>        Remove a trusted peer ID from trust store");
     println!("  status [--json]              Show local identity and trusted peer status");
     println!("  keygen                       Generate new Ed25519 peer identity");
     println!("  sim-sync                     Simulate encrypted E2EE CRDT sync session");
@@ -52,21 +53,47 @@ pub fn run_init(force: bool) {
     }
 }
 
-pub fn run_trust(peer_hex: &str) {
+fn run_trust_op(
+    op: &str,
+    peer_hex: &str,
+    changed: &str,
+    unchanged: &str,
+    action: fn(&Path, &str) -> Result<bool, String>,
+) {
     let dir = crate::config::config_dir().unwrap_or_else(|e| {
-        eprintln!("trust failed: {e}");
+        eprintln!("{op} failed: {e}");
         std::process::exit(1);
     });
-    match crate::config::trust_peer(&dir, peer_hex) {
-        Ok(added) => {
-            let status = if added { "trusted" } else { "already trusted" };
+    match action(&dir, peer_hex) {
+        Ok(did_change) => {
+            let status = if did_change { changed } else { unchanged };
             println!("{status}: {peer_hex}");
         }
         Err(e) => {
-            eprintln!("trust failed: {e}");
+            eprintln!("{op} failed: {e}");
             std::process::exit(1);
         }
     }
+}
+
+pub fn run_trust(peer_hex: &str) {
+    run_trust_op(
+        "trust",
+        peer_hex,
+        "trusted",
+        "already trusted",
+        crate::config::trust_peer,
+    );
+}
+
+pub fn run_untrust(peer_hex: &str) {
+    run_trust_op(
+        "untrust",
+        peer_hex,
+        "untrusted",
+        "not trusted",
+        crate::config::untrust_peer,
+    );
 }
 
 pub fn run_keygen() {
