@@ -145,6 +145,17 @@ impl EncryptedStream {
         self.remote_peer
     }
 
+    /// Returns the current `(tx_epoch, rx_epoch)` counters for both stream ciphers.
+    pub fn epoch(&self) -> (u64, u64) {
+        (self.tx_cipher.epoch(), self.rx_cipher.epoch())
+    }
+
+    /// Rotates both transmit and receive session ciphers with the given epoch salt.
+    pub fn rekey(&mut self, epoch_salt: &[u8]) {
+        self.tx_cipher.rekey(epoch_salt);
+        self.rx_cipher.rekey(epoch_salt);
+    }
+
     pub fn send_encrypted(&mut self, payload: &[u8]) -> Result<(), HandshakeError> {
         let (nonce, ciphertext) = self.tx_cipher.encrypt(payload)?;
         let mut framed = Vec::with_capacity(8 + ciphertext.len());
