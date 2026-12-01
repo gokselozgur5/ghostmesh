@@ -962,3 +962,36 @@ fn test_repro_unbounded_rtts_digests_and_orset() {
     assert!(enc.recv_encrypted().is_err());
     assert_eq!(node.or_set.lock().unwrap().record_count(), 0);
 }
+
+#[test]
+fn test_completed_snapshots_cache_manifest_meta_and_drain() {
+    let mut rng = rand_core::OsRng;
+    let sender = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let recv = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let payload = vec![0xCDu8; 80 * 1024];
+    let man_full = ChunkManifest::build("a_full.bin".into(), &payload, 64 * 1024).unwrap();
+    let man_empty = ChunkManifest::build("b_empty.bin".into(), &[], 64 * 1024).unwrap();
+
+    sender
+        .send_file_to(recv.local_addr(), "a_full.bin", &payload)
+        .unwrap();
+    sender
+        .send_file_to(recv.local_addr(), "b_empty.bin", &[])
+        .unwrap();
+
+    let snaps = recv.completed_snapshots();
+    assert_eq!(snaps.len(), 2);
+    assert_eq!(snaps[0].file_name, "a_full.bin");
+    assert_eq!(snaps[0].total_bytes, payload.len() as u64);
+    assert_eq!(snaps[0].chunk_count, 2);
+    assert_eq!(snaps[0].root_hash, man_full.root_hash);
+    assert_eq!(snaps[1].file_name, "b_empty.bin");
+    assert_eq!(snaps[1].total_bytes, 0);
+    assert_eq!(snaps[1].chunk_count, 0);
+    assert_eq!(snaps[1].root_hash, man_empty.root_hash);
+
+    let drained = recv.drain_completed_files();
+    assert_eq!(drained.len(), 2);
+    assert_eq!(recv.completed_file_count(), 0);
+    assert!(recv.completed_snapshots().is_empty());
+}

@@ -1276,6 +1276,17 @@ mod tests {
     }
 
     #[test]
+    fn drain_completed_files_clears_fifo_order() {
+        let node = loopback_node();
+        let man = ChunkManifest::build("k.bin".into(), b"data", 64 * 1024).unwrap();
+        let f = CompletedFile::from_manifest(b"data".to_vec(), &man);
+        store_completed_with_limits(&node.completed, "k.bin".into(), f, (4, 64));
+        assert_eq!(node.drain_completed_files().len(), 1);
+        let guard = node.completed.lock().unwrap();
+        assert!(guard.files.is_empty() && guard.order.is_empty());
+    }
+
+    #[test]
     fn split_lww_batches_respects_budget_and_preserves_tombstones() {
         let mut rng = rand_core::OsRng;
         let pid = PeerIdentity::generate(&mut rng).peer_id();
