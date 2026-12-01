@@ -130,7 +130,7 @@ fn test_two_node_orset_sync_and_add_wins() {
 }
 
 #[test]
-fn test_incremental_lww_sync_uses_peer_watermarks() {
+fn test_incremental_lww_sync_tracks_peer_digests() {
     let mut rng = rand_core::OsRng;
     let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
     let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
@@ -139,17 +139,23 @@ fn test_incremental_lww_sync_uses_peer_watermarks() {
         n.lww_map.lock().unwrap().set(k.into(), v.into(), ts);
         ts
     };
-    let wm = |n: &MeshNode, peer| n.peer_lww_watermarks.lock().unwrap().get(&peer).copied();
+    let dig = |n: &MeshNode, peer, k: &str| {
+        n.peer_lww_digests
+            .lock()
+            .unwrap()
+            .get(&peer)
+            .and_then(|d| d.get(k).copied())
+    };
 
     let ts_100 = put(&node_a, "k1", "v1", 100);
     let ts_200 = put(&node_b, "k2", "v2", 200);
     node_a.sync_lww_with(node_b.local_addr()).unwrap();
-    assert_eq!(wm(&node_a, node_b.peer_id()), Some(ts_200));
-    assert_eq!(wm(&node_b, node_a.peer_id()), Some(ts_100));
+    assert_eq!(dig(&node_a, node_b.peer_id(), "k2"), Some(ts_200));
+    assert_eq!(dig(&node_b, node_a.peer_id(), "k1"), Some(ts_100));
 
-    put(&node_a, "stale_a", "skip", 150);
+    let ts_150_a = put(&node_a, "late_a", "keep", 150);
     let ts_400 = put(&node_a, "fresh_a", "new_a", 400);
-    put(&node_b, "stale_b", "skip", 150);
+    let ts_150_b = put(&node_b, "late_b", "keep", 150);
     let ts_300 = put(&node_b, "fresh_b", "new_b", 300);
     node_a.sync_lww_with(node_b.local_addr()).unwrap();
 
@@ -159,15 +165,17 @@ fn test_incremental_lww_sync_uses_peer_watermarks() {
         map_a.get(&"fresh_b".into()).map(String::as_str),
         Some("new_b")
     );
-    assert_eq!(map_a.get(&"stale_b".into()), None);
+    assert_eq!(map_a.get(&"late_b".to_string()).unwrap(), "keep");
     assert_eq!(
         map_b.get(&"fresh_a".into()).map(String::as_str),
         Some("new_a")
     );
-    assert_eq!(map_b.get(&"stale_a".into()), None);
+    assert_eq!(map_b.get(&"late_a".to_string()).unwrap(), "keep");
     drop((map_a, map_b));
-    assert_eq!(wm(&node_a, node_b.peer_id()), Some(ts_300));
-    assert_eq!(wm(&node_b, node_a.peer_id()), Some(ts_400));
+    assert_eq!(dig(&node_a, node_b.peer_id(), "fresh_b"), Some(ts_300));
+    assert_eq!(dig(&node_a, node_b.peer_id(), "late_b"), Some(ts_150_b));
+    assert_eq!(dig(&node_b, node_a.peer_id(), "fresh_a"), Some(ts_400));
+    assert_eq!(dig(&node_b, node_a.peer_id(), "late_a"), Some(ts_150_a));
 }
 
 #[test]
