@@ -1,21 +1,42 @@
 use ghostmesh_net::wire::*;
 use std::io::{Cursor, ErrorKind};
 
+const ALL_KINDS: [MessageKind; 6] = [
+    MessageKind::HandshakeHello,
+    MessageKind::CrdtDelta,
+    MessageKind::FileManifest,
+    MessageKind::FileChunk,
+    MessageKind::Ping,
+    MessageKind::Pong,
+];
+
 #[test]
 fn test_message_kind_roundtrip() {
-    let kinds = [
-        MessageKind::HandshakeHello,
-        MessageKind::CrdtDelta,
-        MessageKind::FileManifest,
-        MessageKind::FileChunk,
-        MessageKind::Ping,
-        MessageKind::Pong,
-    ];
-    for kind in kinds {
+    for kind in ALL_KINDS {
         let tag = kind.to_u8();
         assert_eq!(MessageKind::from_u8(tag).unwrap(), kind);
     }
-    assert!(MessageKind::from_u8(99).is_err());
+}
+
+#[test]
+fn test_unknown_message_kind_tags_rejected() {
+    let valid_tags: Vec<u8> = ALL_KINDS.iter().map(|k| k.to_u8()).collect();
+    for tag in 0u8..=u8::MAX {
+        if valid_tags.contains(&tag) {
+            continue;
+        }
+        assert!(
+            matches!(MessageKind::from_u8(tag), Err(WireError::UnknownKind(got)) if got == tag)
+        );
+    }
+    for boundary_tag in [0u8, 7u8, 99u8, u8::MAX] {
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &[boundary_tag]).unwrap();
+        let decoded = read_frame(&mut Cursor::new(&buf)).unwrap();
+        assert!(
+            matches!(MessageKind::from_u8(decoded[0]), Err(WireError::UnknownKind(got)) if got == boundary_tag)
+        );
+    }
 }
 
 #[test]
