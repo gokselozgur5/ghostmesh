@@ -786,3 +786,48 @@ fn test_repro_cross_session_transfer_eviction_race() {
     assert_eq!(recv.completed_files.lock().unwrap()["race.bin"], data);
     assert!(recv.transfer_states.lock().unwrap().is_empty());
 }
+
+#[test]
+fn test_repro_zero_byte_manifest_active_transfer_race() {
+    let mut rng = rand_core::OsRng;
+    let recv = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let peer = PeerIdentity::generate(&mut rng);
+    let data = vec![0xAAu8; 80 * 1024];
+    let man = ChunkManifest::build("z.bin".into(), &data, 64 * 1024).unwrap();
+    let zero = ChunkManifest::build("z.bin".into(), &[], 64 * 1024).unwrap();
+    let dial = || {
+        let s = TcpStream::connect(recv.local_addr()).unwrap();
+        client_handshake(s, &peer, &mut rand_core::OsRng).unwrap()
+    };
+    let send = |c: &mut ghostmesh_net::handshake::EncryptedStream, m: &NodeMessage| {
+        c.send_encrypted(&serde_json::to_vec(m).unwrap()).unwrap();
+    };
+    let (mut s1, mut s2) = (dial(), dial());
+    send(
+        &mut s1,
+        &NodeMessage::SendFileManifest {
+            manifest: man.clone(),
+        },
+    );
+    let _ = s1.recv_encrypted().unwrap();
+    send(
+        &mut s2,
+        &NodeMessage::SendFileManifest {
+            manifest: zero.clone(),
+        },
+    );
+    assert!(s2.recv_encrypted().is_err());
+    assert!(!recv.completed_files.lock().unwrap().contains_key("z.bin"));
+    send(&mut s1, &NodeMessage::SendFileManifest { manifest: zero });
+    let ack: NodeMessage = serde_json::from_slice(&s1.recv_encrypted().unwrap()).unwrap();
+    assert!(matches!(ack, NodeMessage::Ack));
+    assert!(recv.transfer_states.lock().unwrap().is_empty());
+    assert!(recv.completed_files.lock().unwrap()["z.bin"].is_empty());
+    let c0 = NodeMessage::SendFileChunk {
+        file_name: "z.bin".into(),
+        chunk_index: 0,
+        data: data[..man.chunks[0].length].to_vec(),
+    };
+    send(&mut s1, &c0);
+    assert!(s1.recv_encrypted().is_err());
+}
