@@ -17,31 +17,16 @@ fn test_two_node_crdt_convergence() {
     let ts1 = HlcTimestamp::new(100, 1, node_a.peer_id());
     let ts2 = HlcTimestamp::new(200, 1, node_b.peer_id());
 
-    node_a
-        .lww_map
-        .lock()
-        .unwrap()
-        .set("title".into(), "Mesh v1".into(), ts1);
-    node_b
-        .lww_map
-        .lock()
-        .unwrap()
-        .set("title".into(), "Mesh v2".into(), ts2);
-    node_b
-        .lww_map
-        .lock()
-        .unwrap()
-        .set("status".into(), "active".into(), ts1);
+    node_a.set_lww("title".into(), "Mesh v1".into(), ts1);
+    node_b.set_lww("title".into(), "Mesh v2".into(), ts2);
+    node_b.set_lww("status".into(), "active".into(), ts1);
 
     node_a.sync_lww_with(node_b.local_addr()).unwrap();
 
-    let map_a = node_a.lww_map.lock().unwrap();
-    let map_b = node_b.lww_map.lock().unwrap();
-
-    assert_eq!(map_a.get(&"title".to_string()).unwrap(), "Mesh v2");
-    assert_eq!(map_b.get(&"title".to_string()).unwrap(), "Mesh v2");
-    assert_eq!(map_a.get(&"status".to_string()).unwrap(), "active");
-    assert_eq!(map_b.get(&"status".to_string()).unwrap(), "active");
+    assert_eq!(node_a.get_lww("title").as_deref(), Some("Mesh v2"));
+    assert_eq!(node_b.get_lww("title").as_deref(), Some("Mesh v2"));
+    assert_eq!(node_a.get_lww("status").as_deref(), Some("active"));
+    assert_eq!(node_b.get_lww("status").as_deref(), Some("active"));
 }
 
 #[test]
