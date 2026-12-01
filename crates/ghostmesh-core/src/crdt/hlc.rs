@@ -121,4 +121,23 @@ mod tests {
         let merged = sat.merge(&HlcTimestamp::new(u64::MAX, u16::MAX, p2), u64::MAX, p1);
         assert!(merged >= sat && merged.logical == u16::MAX);
     }
+
+    #[test]
+    fn checked_hlc_overflow_and_cross_peer_monotonicity() {
+        let p1 = PeerId([1u8; 32]);
+        let p2 = PeerId([2u8; 32]);
+        let near = HlcTimestamp::new(u64::MAX - 1, u16::MAX, p1);
+        assert_eq!(
+            near.checked_tick(0, p1),
+            Ok(HlcTimestamp::new(u64::MAX, 0, p1))
+        );
+        let sat_p2 = HlcTimestamp::new(u64::MAX, u16::MAX, p2);
+        assert_eq!(sat_p2.checked_tick(u64::MAX, p1), Err(HlcError::Overflow));
+        assert_eq!(
+            near.checked_merge(&sat_p2, u64::MAX, p1),
+            Err(HlcError::Overflow)
+        );
+        assert!(sat_p2.tick(u64::MAX, p1) >= sat_p2);
+        assert!(near.merge(&sat_p2, u64::MAX, p1) >= sat_p2);
+    }
 }

@@ -227,3 +227,21 @@ fn scan_directory_with_limit_rejects_oversized_files() {
     ));
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sync_state_saturates_without_wrapping_at_u64_max() {
+    let (p_a, p_b) = (PeerId([1u8; 32]), PeerId([2u8; 32]));
+    let file_m = vec![ChunkManifest::build("edge.txt".into(), b"data", 1024).unwrap()];
+    let mut local = SyncState::new(p_a);
+    local.hlc = HlcTimestamp::new(u64::MAX, u16::MAX, p_a);
+    local.apply_manifests(&file_m, u64::MAX);
+    assert_eq!(local.hlc.physical_ms, u64::MAX);
+    assert_eq!(local.hlc.logical, u16::MAX);
+
+    let mut remote = SyncState::new(p_b);
+    remote.hlc = HlcTimestamp::new(u64::MAX, u16::MAX, p_b);
+    local.merge(&remote, u64::MAX);
+    assert_eq!(local.hlc.physical_ms, u64::MAX);
+    assert_eq!(local.hlc.logical, u16::MAX);
+    assert!(local.hlc >= remote.hlc);
+}
