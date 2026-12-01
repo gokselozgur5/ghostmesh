@@ -1185,3 +1185,47 @@ fn test_cli_inspect_text_and_json_output() {
     assert!(out.contains(&format!("root_hash: {root_hash}")));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_cli_inspect_rejects_corrupt_missing_and_invalid_flags() {
+    let base = std::env::temp_dir().join(format!("gm_inspect_err_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (src, bad_j, bad_h) = (base.join("a.bin"), base.join("b.json"), base.join("h.json"));
+    std::fs::write(&src, b"payload").unwrap();
+    let pack = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(["pack", src.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let mut val: serde_json::Value = serde_json::from_slice(&pack.stdout).unwrap();
+    val["root_hash"][0] = serde_json::json!(val["root_hash"][0].as_u64().unwrap() ^ 1);
+    std::fs::write(&bad_h, serde_json::to_vec(&val).unwrap()).unwrap();
+    std::fs::write(&bad_j, b"{not json").unwrap();
+    let assert_exit1 = |args: &[&str], needle: &str| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(1), "args={args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains(needle), "args={args:?}, err={err}");
+    };
+    assert_exit1(&["inspect", bad_j.to_str().unwrap()], "parse manifest");
+    assert_exit1(&["inspect", bad_h.to_str().unwrap()], "invalid manifest");
+    let miss = base.join("missing.json");
+    assert_exit1(&["inspect", miss.to_str().unwrap()], "read manifest");
+    assert_exit1(&["inspect", base.to_str().unwrap()], "regular file");
+    for args in [
+        &["inspect"][..],
+        &["inspect", ""][..],
+        &["inspect", "--json"][..],
+        &["inspect", "a.json", "--unknown"][..],
+        &["inspect", "--unknown", "a.json"][..],
+        &["inspect", "a.json", "--json", "--json"][..],
+        &["inspect", "--json", "a.json", "--json"][..],
+        &["inspect", "a.json", "extra"][..],
+    ] {
+        assert_exit1(args, "Usage: ghostmesh inspect <manifest> [--json]");
+    }
+    let _ = std::fs::remove_dir_all(&base);
+}
