@@ -1056,3 +1056,47 @@ fn test_cli_status_rejects_corrupt_files_and_invalid_flags() {
     }
     let _ = std::fs::remove_dir_all(&cfg);
 }
+
+#[test]
+fn test_cli_untrust_revokes_trusted_peer_and_blocks_send() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_untrust_e2e_{}", std::process::id()));
+    let (dir_a, dir_b, payload) = (base.join("a"), base.join("b"), base.join("msg.txt"));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(&payload, b"revoke me").unwrap();
+
+    let help = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&help.stdout).contains("untrust <peer_id_hex>"));
+
+    let (pid_a, pid_b) = (init_peer(&dir_a), init_peer(&dir_b));
+    let absent = run_cfg(&dir_a, &["untrust", &pid_b]);
+    assert!(absent.status.success());
+    assert!(String::from_utf8_lossy(&absent.stdout).contains("not trusted:"));
+
+    assert!(run_cfg(&dir_a, &["trust", &pid_b]).status.success());
+    assert!(run_cfg(&dir_b, &["trust", &pid_a]).status.success());
+    let (mut c1, _r1, addr1) = spawn_listen(&dir_a, false);
+    let ok = run_cfg(&dir_b, &["send", &addr1, payload.to_str().unwrap()]);
+    let _ = (c1.kill(), c1.wait());
+    assert!(ok.status.success());
+
+    let revoked = run_cfg(&dir_a, &["untrust", &pid_b]);
+    assert!(revoked.status.success());
+    assert!(String::from_utf8_lossy(&revoked.stdout).contains("untrusted:"));
+    assert!(
+        String::from_utf8_lossy(&run_cfg(&dir_a, &["untrust", &pid_b]).stdout)
+            .contains("not trusted:")
+    );
+
+    let status_out = run_cfg(&dir_a, &["status", "--json"]);
+    let j: serde_json::Value = serde_json::from_slice(&status_out.stdout).unwrap();
+    assert_eq!(j["trusted_count"], 0);
+
+    let (mut c2, _r2, addr2) = spawn_listen(&dir_a, false);
+    let denied = run_cfg(&dir_b, &["send", &addr2, payload.to_str().unwrap()]);
+    let _ = (c2.kill(), c2.wait());
+    assert!(!denied.status.success());
+    let _ = std::fs::remove_dir_all(&base);
+}
