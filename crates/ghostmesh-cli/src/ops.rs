@@ -554,12 +554,21 @@ pub fn run_send(addr_str: &str, file_path: &str, allow_untrusted: bool) {
 }
 
 #[derive(serde::Serialize)]
+struct PushReport {
+    peer: String,
+    files_sent: usize,
+    bytes_sent: u64,
+}
+
+#[derive(serde::Serialize)]
 struct SyncReport {
     directory: String,
     file_count: usize,
     total_bytes: u64,
     manifests: Vec<ChunkManifest>,
     crdt: SyncState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pushed: Option<PushReport>,
 }
 
 fn read_sync_file(
@@ -614,19 +623,25 @@ fn push_sync_to_peer(
     node: &MeshNode,
     manifests: &[ChunkManifest],
     crdt: &SyncState,
-) -> Result<(), String> {
+) -> Result<PushReport, String> {
     node.lww_map.lock().unwrap().merge(crdt.file_hashes.clone());
     node.or_set.lock().unwrap().merge(crdt.active_files.clone());
     node.sync_lww_with(peer_addr)
         .map_err(|e| format!("sync lww: {e}"))?;
     node.sync_or_set_with(peer_addr)
         .map_err(|e| format!("sync or-set: {e}"))?;
+    let mut bytes_sent = 0u64;
     for manifest in manifests {
         let bytes = read_sync_file(dir, manifest, MAX_TRANSFER_BYTES)?;
         node.send_file_to(peer_addr, &manifest.file_name, &bytes)
             .map_err(|e| format!("send '{}': {e}", manifest.file_name))?;
+        bytes_sent += bytes.len() as u64;
     }
-    Ok(())
+    Ok(PushReport {
+        peer: peer_addr.to_string(),
+        files_sent: manifests.len(),
+        bytes_sent,
+    })
 }
 
 fn resolve_sync_peer_id() -> Result<PeerId, String> {
@@ -667,9 +682,9 @@ pub fn run_sync_with_options(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let crdt = SyncState::from_manifests(peer_id, &manifests, now_ms);
-    if let (Some(addr), Some(n)) = (target, &node) {
-        push_sync_to_peer(dir, addr, n, &manifests, &crdt).unwrap_or_else(|e| exit_err("sync", e));
-    }
+    let pushed = target.zip(node.as_ref()).map(|(addr, n)| {
+        push_sync_to_peer(dir, addr, n, &manifests, &crdt).unwrap_or_else(|e| exit_err("sync", e))
+    });
     let total_bytes: u64 = manifests.iter().map(|m| m.total_size).sum();
     if json {
         let report = SyncReport {
@@ -678,6 +693,7 @@ pub fn run_sync_with_options(
             total_bytes,
             manifests,
             crdt,
+            pushed,
         };
         println!("{}", serde_json::to_string_pretty(&report).expect("json"));
     } else {
@@ -698,8 +714,11 @@ pub fn run_sync_with_options(
             crdt.file_hashes.entries().len(),
             crdt.active_files.elements().len()
         );
-        if let Some(addr) = target {
-            println!("Pushed sync state and files to {addr}");
+        if let Some(p) = &pushed {
+            println!(
+                "Pushed to {}: {} file(s), {} byte(s)",
+                p.peer, p.files_sent, p.bytes_sent
+            );
         }
     }
 }
