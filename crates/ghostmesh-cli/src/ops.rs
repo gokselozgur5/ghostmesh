@@ -29,7 +29,7 @@ pub fn print_usage() {
     println!("  send <addr> <file> [--allow-untrusted]          Send file over encrypted link");
     println!("  tui [--demo] [--ticks N]     Launch live mesh TUI (alias: monitor)");
     println!("  discover [--timeout-ms N] [--json]  Discover LAN peers via UDP beacons");
-    println!("  sync <dir> [--json]          Scan directory into manifests and CRDT state");
+    println!("  sync <dir> [--json] [--push <addr>] [--allow-untrusted]");
 }
 
 pub fn run_init(force: bool) {
@@ -562,6 +562,19 @@ struct SyncReport {
     crdt: SyncState,
 }
 
+fn push_crdt_to_peer(
+    peer_addr: SocketAddr,
+    node: &MeshNode,
+    crdt: &SyncState,
+) -> Result<(), String> {
+    node.lww_map.lock().unwrap().merge(crdt.file_hashes.clone());
+    node.or_set.lock().unwrap().merge(crdt.active_files.clone());
+    node.sync_lww_with(peer_addr)
+        .map_err(|e| format!("sync lww: {e}"))?;
+    node.sync_or_set_with(peer_addr)
+        .map_err(|e| format!("sync or-set: {e}"))
+}
+
 fn resolve_sync_peer_id() -> Result<PeerId, String> {
     let mut rng = OsRng;
     match crate::config::config_dir() {
@@ -572,19 +585,37 @@ fn resolve_sync_peer_id() -> Result<PeerId, String> {
 }
 
 pub fn run_sync(dir_str: &str, json: bool) {
-    let manifests = scan_directory(Path::new(dir_str), DEFAULT_CHUNK_SIZE).unwrap_or_else(|e| {
-        eprintln!("sync failed: {e}");
-        std::process::exit(1);
-    });
-    let peer_id = resolve_sync_peer_id().unwrap_or_else(|e| {
-        eprintln!("sync failed: {e}");
-        std::process::exit(1);
-    });
+    run_sync_with_options(dir_str, json, None, false);
+}
+
+pub fn run_sync_with_options(
+    dir_str: &str,
+    json: bool,
+    push_addr: Option<&str>,
+    allow_untrusted: bool,
+) {
+    let target = push_addr
+        .map(|raw| resolve_target_addr("push", raw))
+        .transpose()
+        .unwrap_or_else(|e| exit_err("sync", e));
+    let manifests = scan_directory(Path::new(dir_str), DEFAULT_CHUNK_SIZE)
+        .unwrap_or_else(|e| exit_err("sync", e));
+    let node = target
+        .map(|_| bind_configured_node("127.0.0.1:0", allow_untrusted))
+        .transpose()
+        .unwrap_or_else(|e| exit_err("sync", e));
+    let peer_id = node.as_ref().map_or_else(
+        || resolve_sync_peer_id().unwrap_or_else(|e| exit_err("sync", e)),
+        MeshNode::peer_id,
+    );
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let crdt = SyncState::from_manifests(peer_id, &manifests, now_ms);
+    if let (Some(addr), Some(n)) = (target, &node) {
+        push_crdt_to_peer(addr, n, &crdt).unwrap_or_else(|e| exit_err("sync", e));
+    }
     let total_bytes: u64 = manifests.iter().map(|m| m.total_size).sum();
     if json {
         let report = SyncReport {
@@ -613,6 +644,9 @@ pub fn run_sync(dir_str: &str, json: bool) {
             crdt.file_hashes.entries().len(),
             crdt.active_files.elements().len()
         );
+        if let Some(addr) = target {
+            println!("Pushed CRDT state to {addr}");
+        }
     }
 }
 
