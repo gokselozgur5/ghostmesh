@@ -17,6 +17,7 @@ Network commands (`listen`, `send`, and `sync --push`) are fail-closed by defaul
 ```bash
 ghostmesh init [--force]               # Initialize or reload persistent Ed25519 identity
 ghostmesh trust <peer_id_hex>          # Add a peer ID to trusted_peers.json
+ghostmesh status [--json]              # Show local peer_id, config_dir, and trust store state
 ```
 
 ## CLI Commands
@@ -37,6 +38,7 @@ ghostmesh sync <dir> [--json] [--push <addr>] [--allow-untrusted]
                                        # Scan <dir> into CRDT sync state and optionally push to <addr>
 ghostmesh discover [--timeout-ms N] [--json]
                                        # Discover LAN peers via UDP beacons (default timeout: 1500 ms)
+ghostmesh bench [--bytes N] [--json]   # Benchmark BLAKE3, AEAD, and CRDT pipelines
 ghostmesh tui [--demo] [--ticks N]     # Launch the live mesh TUI (alias: monitor)
 ```
 
