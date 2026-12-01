@@ -1,5 +1,5 @@
 use crate::handshake::{EncryptedStream, HandshakeError};
-use ghostmesh_core::crdt::LwwMap;
+use ghostmesh_core::crdt::{HlcTimestamp, LwwMap, OrSet};
 use ghostmesh_core::identity::PeerId;
 use ghostmesh_core::transfer::{ChunkManifest, TransferError};
 use serde::{Deserialize, Serialize};
@@ -57,7 +57,6 @@ pub enum NodeMessage {
     Ack,
 }
 
-use ghostmesh_core::crdt::OrSet;
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
 use std::collections::HashMap;
@@ -80,6 +79,31 @@ struct SessionState {
     or_set: Arc<Mutex<OrSet<String>>>,
     transfer_states: Arc<Mutex<HashMap<String, TransferState>>>,
     completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    rx_watermarks: Arc<Mutex<HashMap<PeerId, HlcTimestamp>>>,
+    tx_watermarks: Arc<Mutex<HashMap<PeerId, HlcTimestamp>>>,
+}
+
+fn max_delta_timestamp(delta: &LwwMap<String, String>) -> Option<HlcTimestamp> {
+    delta.entries().values().map(|e| e.timestamp).max()
+}
+
+fn advance_watermark(
+    watermarks: &Mutex<HashMap<PeerId, HlcTimestamp>>,
+    peer: PeerId,
+    candidate: Option<HlcTimestamp>,
+) {
+    if let Some(ts) = candidate {
+        watermarks
+            .lock()
+            .unwrap()
+            .entry(peer)
+            .and_modify(|cur| {
+                if ts > *cur {
+                    *cur = ts;
+                }
+            })
+            .or_insert(ts);
+    }
 }
 
 pub struct MeshNode {
@@ -87,6 +111,8 @@ pub struct MeshNode {
     pub local_addr: SocketAddr,
     pub lww_map: Arc<Mutex<LwwMap<String, String>>>,
     pub or_set: Arc<Mutex<OrSet<String>>>,
+    pub peer_lww_watermarks: Arc<Mutex<HashMap<PeerId, HlcTimestamp>>>,
+    peer_lww_push_watermarks: Arc<Mutex<HashMap<PeerId, HlcTimestamp>>>,
     pub transfer_states: Arc<Mutex<HashMap<String, TransferState>>>,
     pub completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     active_peers: Arc<AtomicUsize>,
@@ -103,6 +129,8 @@ impl MeshNode {
         let identity = Arc::new(identity);
         let lww_map = Arc::new(Mutex::new(LwwMap::new()));
         let or_set = Arc::new(Mutex::new(OrSet::new(peer_id)));
+        let peer_lww_watermarks = Arc::new(Mutex::new(HashMap::new()));
+        let peer_lww_push_watermarks = Arc::new(Mutex::new(HashMap::new()));
         let transfer_states = Arc::new(Mutex::new(HashMap::new()));
         let completed_files = Arc::new(Mutex::new(HashMap::new()));
         let active_peers = Arc::new(AtomicUsize::new(0));
@@ -113,6 +141,8 @@ impl MeshNode {
             local_addr,
             lww_map,
             or_set,
+            peer_lww_watermarks,
+            peer_lww_push_watermarks,
             transfer_states,
             completed_files,
             active_peers,
@@ -145,6 +175,8 @@ impl MeshNode {
             or_set: Arc::clone(&self.or_set),
             transfer_states: Arc::clone(&self.transfer_states),
             completed_files: Arc::clone(&self.completed_files),
+            rx_watermarks: Arc::clone(&self.peer_lww_watermarks),
+            tx_watermarks: Arc::clone(&self.peer_lww_push_watermarks),
         }
     }
 
@@ -223,22 +255,28 @@ impl MeshNode {
         enc: &mut EncryptedStream,
         state: SessionState,
     ) -> Result<(), NodeError> {
+        let remote_peer = enc.remote_peer();
         let SessionState {
             lww_map,
             or_set,
             transfer_states,
             completed_files,
+            rx_watermarks,
+            tx_watermarks,
         } = state;
         while let Ok(plaintext) = enc.recv_encrypted() {
             let msg: NodeMessage = serde_json::from_slice(&plaintext)?;
             match msg {
                 NodeMessage::SyncLwwRequest => {
                     let delta = lww_map.lock().unwrap().delta_since(None);
+                    advance_watermark(&tx_watermarks, remote_peer, max_delta_timestamp(&delta));
                     let resp = NodeMessage::SyncLwwResponse { delta };
                     enc.send_encrypted(&serde_json::to_vec(&resp)?)?;
                 }
                 NodeMessage::SyncLwwResponse { delta } => {
+                    let recv_max = max_delta_timestamp(&delta);
                     lww_map.lock().unwrap().merge(delta);
+                    advance_watermark(&rx_watermarks, remote_peer, recv_max);
                     enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
                 }
                 NodeMessage::SyncOrSetRequest => {
