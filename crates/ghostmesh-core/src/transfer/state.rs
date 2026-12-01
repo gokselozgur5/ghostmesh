@@ -1,4 +1,4 @@
-use super::manifest::{ChunkManifest, TransferError};
+use super::manifest::{ChunkInfo, ChunkManifest, TransferError};
 
 #[derive(Clone, Debug)]
 pub struct TransferState {
@@ -39,24 +39,7 @@ impl TransferState {
         index: usize,
         chunk_data: &[u8],
     ) -> Result<(), TransferError> {
-        let expected = self
-            .manifest
-            .chunks
-            .get(index)
-            .ok_or(TransferError::IndexOutOfBounds(
-                index,
-                self.manifest.chunks.len(),
-            ))?;
-
-        if chunk_data.len() != expected.length {
-            return Err(TransferError::ChunkHashMismatch(index));
-        }
-
-        let actual_hash = *blake3::hash(chunk_data).as_bytes();
-        if actual_hash != expected.hash {
-            return Err(TransferError::ChunkHashMismatch(index));
-        }
-
+        verify_chunk_payload(&self.manifest, index, chunk_data)?;
         self.stored_chunks[index] = Some(chunk_data.to_vec());
         self.received_mask[index] = true;
         Ok(())
@@ -89,4 +72,23 @@ impl TransferState {
 
         Ok(output)
     }
+}
+
+fn verify_chunk_payload<'a>(
+    manifest: &'a ChunkManifest,
+    index: usize,
+    chunk_data: &[u8],
+) -> Result<&'a ChunkInfo, TransferError> {
+    let expected = manifest
+        .chunks
+        .get(index)
+        .ok_or(TransferError::IndexOutOfBounds(
+            index,
+            manifest.chunks.len(),
+        ))?;
+    if chunk_data.len() != expected.length || *blake3::hash(chunk_data).as_bytes() != expected.hash
+    {
+        return Err(TransferError::ChunkHashMismatch(index));
+    }
+    Ok(expected)
 }
