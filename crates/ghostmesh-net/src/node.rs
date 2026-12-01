@@ -556,28 +556,40 @@ impl MeshNode {
     }
 
     fn on_chunk(
-        peer: PeerId,
-        name: &str,
-        idx: usize,
-        data: &[u8],
+        session_id: u64,
+        chunk: (PeerId, &str, usize, &[u8]),
         xfer: &Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
+        owners: &Arc<Mutex<HashMap<(PeerId, String), u64>>>,
         comp: &Arc<Mutex<HashMap<String, Vec<u8>>>>,
         order: &Arc<Mutex<VecDeque<String>>>,
     ) -> Result<bool, NodeError> {
+        let (peer, name, idx, data) = chunk;
         let key = (peer, name.to_string());
         let completed_state = {
             let mut states = xfer.lock().unwrap();
+            let mut owner_map = owners.lock().unwrap();
             let Some(state) = states.get_mut(&key) else {
                 return Err(NodeError::Protocol(format!("unknown transfer: {name}")));
             };
+            if owner_map.get(&key).copied() != Some(session_id) {
+                return Err(NodeError::Protocol(format!(
+                    "transfer not owned by session: {name}"
+                )));
+            }
             if state.is_chunk_received(idx) {
                 return Ok(false);
             }
             if let Err(err) = state.verify_and_store_chunk(idx, data) {
                 states.remove(&key);
+                owner_map.remove(&key);
                 return Err(err.into());
             }
-            state.is_complete().then(|| states.remove(&key)).flatten()
+            if state.is_complete() {
+                owner_map.remove(&key);
+                states.remove(&key)
+            } else {
+                None
+            }
         };
         if let Some(state) = completed_state {
             let bytes = state.reassemble()?;
@@ -740,11 +752,10 @@ impl MeshNode {
                     data,
                 } => {
                     if Self::on_chunk(
-                        remote_peer,
-                        &file_name,
-                        chunk_index,
-                        &data,
+                        session_id,
+                        (remote_peer, &file_name, chunk_index, &data),
                         &transfer_states,
+                        &transfer_owners,
                         &completed_files,
                         &completed_order,
                     )? {
