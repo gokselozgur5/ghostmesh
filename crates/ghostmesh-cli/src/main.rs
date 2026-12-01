@@ -32,11 +32,9 @@ fn main() {
         }
         "pack" => ops::run_pack(expect_one_arg(&args[2..], "ghostmesh pack <file>")),
         "verify" => {
-            if args.len() < 4 {
-                eprintln!("Usage: ghostmesh verify <manifest.json> <source_file>");
-                std::process::exit(1);
-            }
-            ops::run_verify(&args[2], &args[3]);
+            let (m, f) =
+                expect_two_args(&args[2..], "ghostmesh verify <manifest.json> <source_file>");
+            ops::run_verify(m, f);
         }
         "live-demo" => {
             expect_no_args(&args[2..], "ghostmesh live-demo");
@@ -44,11 +42,8 @@ fn main() {
         }
         "listen" => ops::run_listen(expect_one_arg(&args[2..], "ghostmesh listen <addr>")),
         "send" => {
-            if args.len() < 4 {
-                eprintln!("Usage: ghostmesh send <addr> <file>");
-                std::process::exit(1);
-            }
-            ops::run_send(&args[2], &args[3]);
+            let (addr, file) = expect_two_args(&args[2..], "ghostmesh send <addr> <file>");
+            ops::run_send(addr, file);
         }
         "tui" | "monitor" => run_tui_cmd(&args[2..]),
         "discover" => run_discover_cmd(&args[2..]),
@@ -114,6 +109,13 @@ fn expect_one_arg<'a>(args: &'a [String], usage: &str) -> &'a str {
         usage_exit(usage);
     }
     &args[0]
+}
+
+fn expect_two_args<'a>(args: &'a [String], usage: &str) -> (&'a str, &'a str) {
+    if args.len() != 2 || args[0].starts_with('-') || args[1].starts_with('-') {
+        usage_exit(usage);
+    }
+    (&args[0], &args[1])
 }
 
 fn run_init_cmd(args: &[String]) {
