@@ -15,6 +15,7 @@ pub const MAX_CONCURRENT_PEERS: usize = 64;
 pub const MAX_PEER_RTTS: usize = 256;
 pub const MAX_PEER_DIGEST_PEERS: usize = 256;
 pub const MAX_PEER_DIGEST_KEYS: usize = 4096;
+pub const MAX_ORSET_ENTRIES: usize = 2048;
 pub const MAX_SYNC_BATCH_BYTES: usize = 1024 * 1024;
 pub const ORSET_CHUNK_RAW_BYTES: usize = 256 * 1024;
 pub const MAX_CRDT_SYNC_BYTES: usize = MAX_TRANSFER_BYTES as usize;
@@ -441,6 +442,45 @@ fn send_or_set_payload(
         }
     }
     Ok(())
+}
+
+fn or_set_entries(set: &OrSet<String>) -> usize {
+    set.record_count().saturating_add(set.tombstone_count())
+}
+
+fn validate_or_set(set: &OrSet<String>, max_entries: usize) -> Result<(), NodeError> {
+    if or_set_entries(set) > max_entries {
+        return Err(NodeError::Protocol("oversized OrSet state".into()));
+    }
+    Ok(())
+}
+
+fn merge_or_set_guard(
+    guard: &mut OrSet<String>,
+    incoming: OrSet<String>,
+    max_entries: usize,
+) -> Result<(), NodeError> {
+    validate_or_set(&incoming, max_entries)?;
+    if or_set_entries(guard).saturating_add(or_set_entries(&incoming)) <= max_entries {
+        guard.merge(incoming);
+        return Ok(());
+    }
+    let mut candidate = guard.clone();
+    candidate.merge(incoming);
+    if or_set_entries(&candidate) > max_entries {
+        return Err(NodeError::Protocol("OrSet capacity exceeded".into()));
+    }
+    *guard = candidate;
+    Ok(())
+}
+
+fn merge_or_set_bounded(
+    target: &Mutex<OrSet<String>>,
+    incoming: OrSet<String>,
+    max_entries: usize,
+) -> Result<(), NodeError> {
+    validate_or_set(&incoming, max_entries)?;
+    merge_or_set_guard(&mut lock_recover(target), incoming, max_entries)
 }
 
 fn recv_or_set_payload(enc: &mut EncryptedStream) -> Result<OrSet<String>, NodeError> {
@@ -887,7 +927,7 @@ impl MeshNode {
                     send_or_set_payload(enc, &state, false, Some(&shutdown))?;
                 }
                 NodeMessage::SyncOrSetResponse { state } => {
-                    or_set.lock().unwrap().merge(state);
+                    merge_or_set_bounded(&or_set, state, MAX_ORSET_ENTRIES)?;
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SyncOrSetChunk { data, has_more } => {
@@ -903,7 +943,7 @@ impl MeshNode {
                         pending_or_set = Some(buf);
                     } else {
                         let state: OrSet<String> = serde_json::from_slice(&buf)?;
-                        or_set.lock().unwrap().merge(state);
+                        merge_or_set_bounded(&or_set, state, MAX_ORSET_ENTRIES)?;
                     }
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
@@ -1082,10 +1122,11 @@ impl MeshNode {
         let mut enc = self.connect_peer(peer_addr)?;
         send_msg(&mut enc, &NodeMessage::SyncOrSetRequest)?;
         let remote_state = recv_or_set_payload(&mut enc)?;
+        validate_or_set(&remote_state, MAX_ORSET_ENTRIES)?;
         let my_state = {
-            let mut guard = self.or_set.lock().unwrap();
+            let mut guard = lock_recover(&self.or_set);
             let local = guard.clone();
-            guard.merge(remote_state);
+            merge_or_set_guard(&mut guard, remote_state, MAX_ORSET_ENTRIES)?;
             local
         };
         send_or_set_payload(&mut enc, &my_state, true, None)
