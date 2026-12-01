@@ -197,6 +197,16 @@ pub struct CompletedFileMeta {
     pub root_hash: [u8; 32],
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveTransferMeta {
+    pub peer_id: PeerId,
+    pub file_name: String,
+    pub total_chunks: usize,
+    pub completed_chunks: usize,
+    pub total_bytes: u64,
+    pub root_hash: [u8; 32],
+}
+
 struct CompletedFile {
     bytes: Vec<u8>,
     chunk_count: u32,
@@ -734,6 +744,37 @@ impl MeshNode {
 
     pub fn or_set_snapshot(&self) -> OrSet<String> {
         lock_recover(&self.or_set).clone()
+    }
+
+    pub fn active_transfer_snapshots(&self) -> Vec<ActiveTransferMeta> {
+        let mut out: Vec<_> = lock_recover(&self.transfer_states)
+            .iter()
+            .map(|((peer_id, _), st)| {
+                let total_chunks = st.manifest.chunks.len();
+                ActiveTransferMeta {
+                    peer_id: *peer_id,
+                    file_name: st.manifest.file_name.clone(),
+                    total_chunks,
+                    completed_chunks: total_chunks.saturating_sub(st.missing_chunks().len()),
+                    total_bytes: st.manifest.total_size,
+                    root_hash: st.manifest.root_hash,
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| {
+            a.file_name
+                .cmp(&b.file_name)
+                .then_with(|| a.peer_id.cmp(&b.peer_id))
+        });
+        out
+    }
+
+    pub fn peer_rtt_snapshots(&self) -> HashMap<PeerId, u64> {
+        lock_recover(&self.peer_rtts).clone()
+    }
+
+    pub fn peer_digest_snapshot(&self, peer: PeerId) -> Option<LwwDigest> {
+        lock_recover(&self.peer_lww_digests).get(&peer).cloned()
     }
 
     fn session_state(&self) -> SessionState {
