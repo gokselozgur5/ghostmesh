@@ -86,6 +86,9 @@ fn decode_seed_hex(hex: &str) -> Result<[u8; 32], String> {
     if s.len() != 64 {
         return Err("invalid identity.key length".to_string());
     }
+    if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("invalid identity.key hex: non-hex character".to_string());
+    }
     let mut out = [0u8; 32];
     for (i, b) in out.iter_mut().enumerate() {
         *b = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16)
