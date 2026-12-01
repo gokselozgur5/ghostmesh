@@ -1,9 +1,10 @@
-use ghostmesh_core::crdt::{HlcTimestamp, OrSet};
+use ghostmesh_core::crdt::{HlcTimestamp, LwwMap, OrSet};
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::ChunkManifest;
 use ghostmesh_net::handshake::{client_handshake, server_handshake};
 use ghostmesh_net::node::{
     LwwDigest, MeshNode, NodeError, NodeMessage, MAX_ACTIVE_TRANSFERS, MAX_COMPLETED_FILES,
+    MAX_CRDT_SYNC_BYTES,
 };
 use std::collections::HashSet;
 use std::net::{TcpListener, TcpStream};
@@ -945,4 +946,43 @@ fn test_completed_handler_error_suppresses_ack_and_restores_fifo() {
         recv.completed_file_bytes("ok.bin").as_deref(),
         Some(&b"stored"[..])
     );
+}
+
+#[test]
+fn test_repro_oversized_sync_lww_response_rejected() {
+    let mut rng = rand_core::OsRng;
+    let (node, rogue) = (
+        MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap(),
+        PeerIdentity::generate(&mut rng),
+    );
+    let ts = HlcTimestamp::new(1, 0, rogue.peer_id());
+    let mut big = LwwMap::new();
+    for i in 0..4097 {
+        big.set(format!("k{i}"), "1".into(), ts);
+    }
+    let dial = || {
+        let s = TcpStream::connect(node.local_addr()).unwrap();
+        client_handshake(s, &rogue, &mut rand_core::OsRng).unwrap()
+    };
+    let mut enc = dial();
+    let msg = NodeMessage::SyncLwwResponse {
+        delta: big.clone(),
+        has_more: false,
+    };
+    enc.send_encrypted(&serde_json::to_vec(&msg).unwrap())
+        .unwrap();
+    assert!(enc.recv_encrypted().is_err() && node.lww_snapshot().entries().is_empty());
+
+    let mut enc = dial();
+    let mut chunk = LwwMap::new();
+    chunk.set("f".into(), "x".repeat(1_500_000), ts);
+    let batch = serde_json::to_vec(&NodeMessage::SyncLwwResponse {
+        delta: chunk,
+        has_more: true,
+    })
+    .unwrap();
+    let rounds = (MAX_CRDT_SYNC_BYTES / 1_500_000) + 2;
+    let ok =
+        (0..rounds).all(|_| enc.send_encrypted(&batch).is_ok() && enc.recv_encrypted().is_ok());
+    assert!(!ok && node.lww_snapshot().get(&"f".into()).is_none());
 }
