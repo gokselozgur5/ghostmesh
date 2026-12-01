@@ -126,4 +126,31 @@ mod tests {
         assert_eq!(plus_prefixed.len(), 64);
         assert!(decode_seed_hex(&plus_prefixed).is_err());
     }
+
+    #[cfg(unix)]
+    fn unique_test_dir(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let n = SEQ.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("ghostmesh_cfg_{tag}_{}_{n}", std::process::id()));
+        let _ = super::fs::remove_dir_all(&dir);
+        super::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_and_init_reject_permissive_identity_key() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = unique_test_dir("repro_perm");
+        let key_path = dir.join("identity.key");
+        super::fs::write(&key_path, format!("{}\n", "11".repeat(32))).unwrap();
+        super::fs::set_permissions(&key_path, super::fs::Permissions::from_mode(0o644)).unwrap();
+
+        assert!(super::load_identity(&dir).is_err());
+        assert!(super::init_identity(&dir, false).is_err());
+
+        let _ = super::fs::remove_dir_all(&dir);
+    }
 }
