@@ -331,3 +331,36 @@ fn test_lww_sync_handles_multihop_skew_and_equal_timestamps() {
     node_a.sync_lww_with(node_b.local_addr()).unwrap();
     assert_eq!(get(&node_b, "eq_2").as_deref(), Some("v2"));
 }
+
+#[test]
+fn test_lww_sync_reverse_initiator_propagates_tombstones() {
+    let bind = || {
+        let id = PeerIdentity::generate(&mut rand_core::OsRng);
+        MeshNode::bind(id, "127.0.0.1:0").unwrap()
+    };
+    let (node_a, node_b, node_c) = (bind(), bind(), bind());
+    let ts = |n: &MeshNode, ms: u64| HlcTimestamp::new(ms, 0, n.peer_id());
+
+    node_a
+        .lww_map
+        .lock()
+        .unwrap()
+        .set("keep".into(), "1".into(), ts(&node_a, 300));
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+    node_b
+        .lww_map
+        .lock()
+        .unwrap()
+        .delete("keep".into(), ts(&node_b, 350));
+    node_c
+        .lww_map
+        .lock()
+        .unwrap()
+        .set("c_late".into(), "ok".into(), ts(&node_c, 150));
+    node_b.sync_lww_with(node_c.local_addr()).unwrap();
+    node_b.sync_lww_with(node_a.local_addr()).unwrap();
+
+    let map_a = node_a.lww_map.lock().unwrap();
+    assert_eq!(map_a.get(&"keep".to_string()), None);
+    assert_eq!(map_a.get(&"c_late".to_string()).unwrap(), "ok");
+}
