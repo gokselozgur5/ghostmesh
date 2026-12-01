@@ -1,6 +1,8 @@
 use ghostmesh_net::node::MeshNode;
 use std::collections::{BTreeSet, HashMap};
 
+pub const MAX_MONITOR_NODES: usize = 64;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeStatus {
     Online,
@@ -96,6 +98,24 @@ impl MonitorState {
         let mut peers: BTreeSet<String> = or_elems.iter().cloned().collect();
         peers.extend(rtts.keys().cloned());
         peers.remove(&peer_hex);
+        let total_peers = peers.len();
+        let max_remote = MAX_MONITOR_NODES.saturating_sub(1);
+        let mut visible: Vec<String> = rtts
+            .keys()
+            .filter(|p| *p != &peer_hex)
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .take(max_remote)
+            .collect();
+        if visible.len() < max_remote {
+            visible.extend(
+                peers
+                    .into_iter()
+                    .filter(|p| !rtts.contains_key(p))
+                    .take(max_remote - visible.len()),
+            );
+        }
         let active_conns = node.active_peers();
         let done = node.completed_files.lock().map_or(0, |f| f.len());
         let has_active_xfer = node.transfer_states.lock().is_ok_and(|x| !x.is_empty());
@@ -117,9 +137,9 @@ impl MonitorState {
             format!("LOCAL-{short}"),
             addr.to_string(),
             status,
-            peers.len().max(active_conns),
+            total_peers.max(active_conns),
         ));
-        for p in &peers {
+        for p in &visible {
             let label = if rtts.contains_key(p) {
                 "probed"
             } else {
