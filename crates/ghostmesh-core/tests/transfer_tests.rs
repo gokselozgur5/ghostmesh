@@ -267,3 +267,29 @@ fn disk_transfer_state_out_of_order_duplicates_and_parity() {
     assert_eq!(fs::read(&path).unwrap(), raw);
     let _ = fs::remove_file(&path);
 }
+
+#[test]
+fn disk_transfer_state_rejects_corrupt_and_out_of_bounds_chunks() {
+    let raw = b"Disk rejection check across multiple chunks.";
+    let manifest = ChunkManifest::build("bad.bin".into(), raw, 16).unwrap();
+    let mut state = DiskTransferState::new(manifest.clone(), Cursor::new(Vec::new())).unwrap();
+    let slice0 = &raw[..manifest.chunks[0].length];
+    state.verify_and_store_chunk(0, slice0).unwrap();
+    assert_eq!(state.missing_chunks(), vec![1, 2]);
+    let mut corrupt = slice0.to_vec();
+    corrupt[0] ^= 0xff;
+    assert_eq!(
+        state.verify_and_store_chunk(0, &corrupt),
+        Err(TransferError::ChunkHashMismatch(0))
+    );
+    assert_eq!(
+        state.verify_and_store_chunk(1, &[0u8; 3]),
+        Err(TransferError::ChunkHashMismatch(1))
+    );
+    assert!(!state.is_chunk_received(1));
+    assert_eq!(
+        state.verify_and_store_chunk(9, slice0),
+        Err(TransferError::IndexOutOfBounds(9, 3))
+    );
+    assert_eq!(state.sink().get_ref().as_slice(), slice0);
+}
