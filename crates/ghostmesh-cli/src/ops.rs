@@ -218,9 +218,23 @@ pub fn run_live_demo() {
 
 use std::net::ToSocketAddrs;
 
-pub fn run_listen(addr_str: &str) {
+fn bind_configured_node(bind_addr: &str) -> Result<MeshNode, String> {
     let mut rng = OsRng;
-    let node = MeshNode::bind(PeerIdentity::generate(&mut rng), addr_str).expect("bind");
+    let (identity, trusted) = match crate::config::config_dir() {
+        Ok(dir) => (
+            crate::config::load_identity(&dir)?.unwrap_or_else(|| PeerIdentity::generate(&mut rng)),
+            crate::config::load_trusted_peers(&dir)?,
+        ),
+        Err(_) => (PeerIdentity::generate(&mut rng), None),
+    };
+    MeshNode::bind_with_trusted(identity, bind_addr, trusted).map_err(|e| format!("bind: {e}"))
+}
+
+pub fn run_listen(addr_str: &str) {
+    let node = bind_configured_node(addr_str).unwrap_or_else(|e| {
+        eprintln!("listen failed: {e}");
+        std::process::exit(1);
+    });
     println!("Listening on {}", node.local_addr());
     println!("Node PeerId: {}", node.peer_id());
     println!("Node is active. Waiting for incoming connections...");
@@ -233,13 +247,18 @@ pub fn run_send(addr_str: &str, file_path: &str) {
         .expect("invalid addr")
         .next()
         .expect("resolve addr");
-    let mut rng = OsRng;
-    let node = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").expect("bind");
+    let node = bind_configured_node("127.0.0.1:0").unwrap_or_else(|e| {
+        eprintln!("send failed: {e}");
+        std::process::exit(1);
+    });
     let path = Path::new(file_path);
     let bytes = fs::read(path).expect("read file");
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
 
-    node.send_file_to(addr, name, &bytes).expect("send file");
+    if let Err(e) = node.send_file_to(addr, name, &bytes) {
+        eprintln!("send failed: {e}");
+        std::process::exit(1);
+    }
     println!(
         "Successfully sent {} ({} bytes) to {}",
         name,
