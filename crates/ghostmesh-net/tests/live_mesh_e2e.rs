@@ -1,6 +1,7 @@
 use ghostmesh_core::crdt::HlcTimestamp;
 use ghostmesh_core::identity::PeerIdentity;
-use ghostmesh_net::node::MeshNode;
+use ghostmesh_net::node::{MeshNode, NodeError};
+use std::collections::HashSet;
 
 #[test]
 fn test_two_node_crdt_convergence() {
@@ -165,4 +166,40 @@ fn test_incremental_lww_sync_uses_peer_watermarks() {
     drop((map_a, map_b));
     assert_eq!(wm(&node_a, node_b.peer_id()), Some(ts_300));
     assert_eq!(wm(&node_b, node_a.peer_id()), Some(ts_400));
+}
+
+#[test]
+fn test_trusted_allowlist_accepts_trusted_and_rejects_untrusted() {
+    let mut rng = rand_core::OsRng;
+    let id_a = PeerIdentity::generate(&mut rng);
+    let id_b = PeerIdentity::generate(&mut rng);
+    let id_eve = PeerIdentity::generate(&mut rng);
+    let (pid_a, pid_b, pid_eve) = (id_a.peer_id(), id_b.peer_id(), id_eve.peer_id());
+
+    let node_a =
+        MeshNode::bind_with_trusted(id_a, "127.0.0.1:0", Some(HashSet::from([pid_b]))).unwrap();
+    let node_b =
+        MeshNode::bind_with_trusted(id_b, "127.0.0.1:0", Some(HashSet::from([pid_a]))).unwrap();
+    let eve = MeshNode::bind(id_eve, "127.0.0.1:0").unwrap();
+
+    let ts = HlcTimestamp::new(100, 0, pid_a);
+    node_a
+        .lww_map
+        .lock()
+        .unwrap()
+        .set("ok".into(), "1".into(), ts);
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+    node_b
+        .send_file_to(node_a.local_addr(), "ok.txt", b"trusted")
+        .unwrap();
+    assert!(eve
+        .send_file_to(node_a.local_addr(), "bad.txt", b"nope")
+        .is_err());
+    assert!(eve.sync_lww_with(node_a.local_addr()).is_err());
+    let files = node_a.completed_files.lock().unwrap();
+    assert_eq!(files.get("ok.txt").unwrap(), b"trusted");
+    assert!(!files.contains_key("bad.txt"));
+
+    let out_err = node_a.sync_lww_with(eve.local_addr()).unwrap_err();
+    assert!(matches!(out_err, NodeError::UntrustedPeer(p) if p == pid_eve));
 }
