@@ -900,3 +900,40 @@ fn test_cli_listen_out_dir_persists_concurrent_chunked_burst() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_cli_bench_json_and_text() {
+    let help = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&help.stdout).contains("bench [--bytes N] [--json]"));
+
+    let json = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(["bench", "--bytes", "65536", "--json"])
+        .output()
+        .expect("run ghostmesh bench --json");
+    assert!(json.status.success());
+    let v: serde_json::Value = serde_json::from_slice(&json.stdout).expect("valid json");
+    assert_eq!(v["bytes"], 65536);
+    assert!(v["crdt_ops"].as_u64().unwrap() >= 1536);
+    for key in [
+        "blake3_ms",
+        "blake3_mb_s",
+        "aead_ms",
+        "aead_mb_s",
+        "crdt_ms",
+        "crdt_ops_s",
+    ] {
+        let val = v[key].as_f64().unwrap();
+        assert!(val.is_finite() && val > 0.0, "{key}={val}");
+    }
+
+    let text = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(["bench", "--bytes", "65536"])
+        .output()
+        .expect("run ghostmesh bench");
+    assert!(text.status.success());
+    let out = String::from_utf8_lossy(&text.stdout);
+    assert!(out.contains("Bench (65536 bytes):"));
+    assert!(out.contains("blake3:") && out.contains("aead:") && out.contains("crdt:"));
+}
