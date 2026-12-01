@@ -138,3 +138,40 @@ fn sync_state_merge_handles_skew_deletion_and_recreation() {
     assert!(remote.active_files.contains(&"note.txt".to_string()));
     assert!(remote.file_hashes.get(&"note.txt".to_string()).is_some());
 }
+
+#[cfg(unix)]
+#[test]
+fn scan_directory_rejects_backslash_and_colliding_paths() {
+    let dir = temp_root("backslash_collision");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    fs::write(dir.join("sub/file.txt"), b"nested").unwrap();
+    fs::write(dir.join("sub\\file.txt"), b"backslash").unwrap();
+    assert!(scan_directory(&dir, DEFAULT_CHUNK_SIZE).is_err());
+
+    let single = temp_root("backslash_single");
+    fs::write(single.join("a\\b.txt"), b"backslash").unwrap();
+    assert!(scan_directory(&single, DEFAULT_CHUNK_SIZE).is_err());
+
+    let _ = fs::remove_dir_all(&dir);
+    let _ = fs::remove_dir_all(&single);
+}
+
+#[cfg(unix)]
+#[test]
+fn scan_directory_rejects_non_utf8_filenames() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = temp_root("non_utf8");
+    let bad1 = dir.join(OsStr::from_bytes(b"bad\xff.txt"));
+    let bad2 = dir.join(OsStr::from_bytes(b"bad\xfe.txt"));
+    if fs::write(&bad1, b"one").is_err() || fs::write(&bad2, b"two").is_err() {
+        let _ = fs::remove_dir_all(&dir);
+        if cfg!(target_os = "macos") {
+            return;
+        }
+        panic!("filesystem rejected non-UTF-8 test filename");
+    }
+    assert!(scan_directory(&dir, DEFAULT_CHUNK_SIZE).is_err());
+    let _ = fs::remove_dir_all(&dir);
+}
