@@ -68,7 +68,10 @@ impl TransferState {
             return Err(TransferError::IncompleteTransfer(missing.len()));
         }
 
-        let mut output = Vec::with_capacity(self.manifest.total_size as usize);
+        let total_len = usize::try_from(self.manifest.total_size).map_err(|_| {
+            TransferError::SizeExceedsLimit(self.manifest.total_size, usize::MAX as u64)
+        })?;
+        let mut output = Vec::with_capacity(total_len);
         let mut root_hasher = blake3::Hasher::new();
 
         for chunk_opt in &self.stored_chunks {
