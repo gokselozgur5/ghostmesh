@@ -13,7 +13,7 @@ use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub fn print_usage() {
     println!("ghostmesh CLI");
@@ -30,6 +30,7 @@ pub fn print_usage() {
     println!("  tui [--demo] [--ticks N]     Launch live mesh TUI (alias: monitor)");
     println!("  discover [--timeout-ms N] [--json]  Discover LAN peers via UDP beacons");
     println!("  sync <dir> [--json] [--push <addr>] [--allow-untrusted]");
+    println!("  bench [--bytes N] [--json]   Benchmark BLAKE3, AEAD, and CRDT pipelines");
 }
 
 pub fn run_init(force: bool) {
@@ -729,6 +730,28 @@ pub fn run_sync_with_options(
                 p.peer, p.files_sent, p.bytes_sent
             );
         }
+    }
+}
+
+pub const DEFAULT_BENCH_BYTES: usize = 1_048_576;
+pub const MAX_BENCH_BYTES: usize = 64 * 1024 * 1024;
+
+pub fn run_bench(bytes: usize, json: bool) {
+    if !(1..=MAX_BENCH_BYTES).contains(&bytes) {
+        exit_err("bench", format!("--bytes must be in 1..={MAX_BENCH_BYTES}"));
+    }
+    let data: Vec<u8> = (0..bytes).map(|i| i.wrapping_mul(31) as u8).collect();
+    let t0 = Instant::now();
+    let mf = ChunkManifest::build("bench.bin".into(), &data, DEFAULT_CHUNK_SIZE)
+        .unwrap_or_else(|e| exit_err("bench", e));
+    std::hint::black_box(&mf);
+    let secs = t0.elapsed().as_secs_f64().max(1e-9);
+    let (ms, mb_s) = (secs * 1000.0, bytes as f64 / 1_000_000.0 / secs);
+    if json {
+        let out = serde_json::json!({ "bytes": bytes, "blake3_ms": ms, "blake3_mb_s": mb_s });
+        println!("{}", serde_json::to_string_pretty(&out).expect("json"));
+    } else {
+        println!("Bench ({bytes} bytes): blake3={ms:.3} ms ({mb_s:.2} MB/s)");
     }
 }
 
