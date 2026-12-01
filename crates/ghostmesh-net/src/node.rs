@@ -13,6 +13,8 @@ pub const MAX_COMPLETED_FILES: usize = 64;
 pub const MAX_COMPLETED_BYTES: usize = 64 * 1024 * 1024;
 pub const MAX_CONCURRENT_PEERS: usize = 64;
 pub const MAX_PEER_RTTS: usize = 256;
+pub const MAX_PEER_DIGEST_PEERS: usize = 256;
+pub const MAX_PEER_DIGEST_KEYS: usize = 4096;
 pub const MAX_SYNC_BATCH_BYTES: usize = 1024 * 1024;
 pub const ORSET_CHUNK_RAW_BYTES: usize = 256 * 1024;
 pub const MAX_CRDT_SYNC_BYTES: usize = MAX_TRANSFER_BYTES as usize;
@@ -183,6 +185,7 @@ struct SessionState {
     completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     completed_order: Arc<Mutex<VecDeque<String>>>,
     peer_digests: Arc<Mutex<PeerDigests>>,
+    peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
     shutdown: Arc<AtomicBool>,
 }
 
@@ -280,15 +283,39 @@ fn peer_digest(digests: &Mutex<PeerDigests>, peer: PeerId) -> LwwDigest {
         .unwrap_or_default()
 }
 
-fn record_peer_digest(digests: &Mutex<PeerDigests>, peer: PeerId, incoming: &LwwDigest) {
-    let mut map = digests.lock().unwrap();
-    let entry = map.entry(peer).or_default();
-    for (k, &ts) in incoming {
-        entry
-            .entry(k.clone())
-            .and_modify(|cur| *cur = (*cur).max(ts))
-            .or_insert(ts);
+fn record_peer_digest_with_limits(
+    digests: &Mutex<PeerDigests>,
+    order: &Mutex<VecDeque<PeerId>>,
+    peer: PeerId,
+    incoming: &LwwDigest,
+    (max_peers, max_keys): (usize, usize),
+) {
+    if incoming.is_empty() || max_peers == 0 || max_keys == 0 {
+        return;
     }
+    let mut map = lock_recover(digests);
+    let mut fifo = lock_recover(order);
+    let entry = touch_lru_peer(&mut map, &mut fifo, peer, max_peers);
+    for (k, &ts) in incoming {
+        if let Some(cur) = entry.get_mut(k) {
+            *cur = (*cur).max(ts);
+        } else {
+            while entry.len() >= max_keys {
+                entry.pop_first();
+            }
+            entry.insert(k.clone(), ts);
+        }
+    }
+}
+
+fn record_peer_digest(
+    digests: &Mutex<PeerDigests>,
+    order: &Mutex<VecDeque<PeerId>>,
+    peer: PeerId,
+    incoming: &LwwDigest,
+) {
+    let limits = (MAX_PEER_DIGEST_PEERS, MAX_PEER_DIGEST_KEYS);
+    record_peer_digest_with_limits(digests, order, peer, incoming, limits);
 }
 
 struct ByteCounter(usize);
@@ -448,6 +475,7 @@ pub struct MeshNode {
     pub lww_map: Arc<Mutex<LwwMap<String, String>>>,
     pub or_set: Arc<Mutex<OrSet<String>>>,
     pub peer_lww_digests: Arc<Mutex<PeerDigests>>,
+    peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
     pub transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
     transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
     pub completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
@@ -481,6 +509,7 @@ impl MeshNode {
         let lww_map = Arc::new(Mutex::new(LwwMap::new()));
         let or_set = Arc::new(Mutex::new(OrSet::new(peer_id)));
         let peer_lww_digests = Arc::new(Mutex::new(HashMap::new()));
+        let peer_digest_order = Arc::new(Mutex::new(VecDeque::new()));
         let transfer_states = Arc::new(Mutex::new(HashMap::new()));
         let transfer_owners = Arc::new(Mutex::new(HashMap::new()));
         let completed_files = Arc::new(Mutex::new(HashMap::new()));
@@ -498,6 +527,7 @@ impl MeshNode {
             lww_map,
             or_set,
             peer_lww_digests,
+            peer_digest_order,
             transfer_states,
             transfer_owners,
             completed_files,
@@ -578,6 +608,7 @@ impl MeshNode {
             completed_files: Arc::clone(&self.completed_files),
             completed_order: Arc::clone(&self.completed_order),
             peer_digests: Arc::clone(&self.peer_lww_digests),
+            peer_digest_order: Arc::clone(&self.peer_digest_order),
             shutdown: Arc::clone(&self.shutdown),
         }
     }
@@ -773,6 +804,7 @@ impl MeshNode {
             completed_files,
             completed_order,
             peer_digests,
+            peer_digest_order,
             shutdown,
         } = state;
         let mut transfer_guard = PeerTransferGuard {
@@ -812,15 +844,20 @@ impl MeshNode {
                     if bytes > MAX_CRDT_SYNC_BYTES {
                         return Err(NodeError::Protocol("oversized LWW digest payload".into()));
                     }
-                    for (k, ts) in known {
-                        acc.entry(k).and_modify(|c| *c = (*c).max(ts)).or_insert(ts);
+                    {
+                        let map = lww_map.lock().unwrap();
+                        for (k, ts) in known {
+                            if map.get_entry(&k).is_some() {
+                                acc.entry(k).and_modify(|c| *c = (*c).max(ts)).or_insert(ts);
+                            }
+                        }
                     }
                     if has_more {
                         pending_lww_known = Some((acc, bytes));
                         send_msg(enc, &NodeMessage::Ack)?;
                         continue;
                     }
-                    record_peer_digest(&peer_digests, remote_peer, &acc);
+                    record_peer_digest(&peer_digests, &peer_digest_order, remote_peer, &acc);
                     let delta = lww_delta_against(&lww_map.lock().unwrap(), &acc);
                     let batches = split_lww_map_batches(&delta, MAX_SYNC_BATCH_BYTES)?;
                     let total = batches.len();
@@ -842,7 +879,7 @@ impl MeshNode {
                 NodeMessage::SyncLwwResponse { delta, .. } => {
                     let summary = lww_summary(&delta);
                     lww_map.lock().unwrap().merge(delta);
-                    record_peer_digest(&peer_digests, remote_peer, &summary);
+                    record_peer_digest(&peer_digests, &peer_digest_order, remote_peer, &summary);
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SyncOrSetRequest => {
@@ -1006,7 +1043,12 @@ impl MeshNode {
             }
             send_msg(&mut enc, &NodeMessage::Ack)?;
         }
-        record_peer_digest(&self.peer_lww_digests, peer, &lww_summary(&delta));
+        record_peer_digest(
+            &self.peer_lww_digests,
+            &self.peer_digest_order,
+            peer,
+            &lww_summary(&delta),
+        );
         let peer_known = peer_digest(&self.peer_lww_digests, peer);
         let my_delta = {
             let mut guard = self.lww_map.lock().unwrap();
@@ -1025,7 +1067,12 @@ impl MeshNode {
             };
             send_msg(&mut enc, &msg)?;
             expect_ack(&mut enc)?;
-            record_peer_digest(&self.peer_lww_digests, peer, &pushed_summary);
+            record_peer_digest(
+                &self.peer_lww_digests,
+                &self.peer_digest_order,
+                peer,
+                &pushed_summary,
+            );
         }
         Ok(())
     }
