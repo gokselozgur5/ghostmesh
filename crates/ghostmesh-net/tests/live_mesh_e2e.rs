@@ -480,6 +480,13 @@ fn test_repro_unvalidated_ack_in_sync_and_send_file() {
         enc.send_encrypted(&serde_json::to_vec(&empty).unwrap())
             .unwrap();
         let _ = enc.recv_encrypted().unwrap();
+        let dig = NodeMessage::SyncLwwDigestResponse {
+            known: LwwDigest::new(),
+            has_more: false,
+        };
+        enc.send_encrypted(&serde_json::to_vec(&dig).unwrap())
+            .unwrap();
+        let _ = enc.recv_encrypted().unwrap();
         let p = serde_json::to_vec(&NodeMessage::Pong { nonce: 1 }).unwrap();
         enc.send_encrypted(&p).unwrap();
     });
@@ -1032,4 +1039,40 @@ fn test_repro_client_lww_pull_cap_and_restart_divergence() {
     let b2 = MeshNode::bind(PeerIdentity::from_seed(&seed_b), "127.0.0.1:0").unwrap();
     node.sync_lww_with(b2.local_addr()).unwrap();
     assert_eq!(b2.get_lww("k1").as_deref(), Some("v1"));
+}
+
+#[test]
+fn test_lww_multibatch_response_caps() {
+    let mut rng = rand_core::OsRng;
+    let (node, rogue) = (
+        MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap(),
+        PeerIdentity::generate(&mut rng),
+    );
+    let ts = HlcTimestamp::new(10, 0, rogue.peer_id());
+    let make_map = |start: usize, end: usize| {
+        let mut m = LwwMap::new();
+        for i in start..end {
+            m.set(format!("m{i}"), "v".into(), ts);
+        }
+        m
+    };
+    let s = TcpStream::connect(node.local_addr()).unwrap();
+    let mut enc = client_handshake(s, &rogue, &mut rng).unwrap();
+    let b1 = NodeMessage::SyncLwwResponse {
+        delta: make_map(0, 3000),
+        has_more: true,
+    };
+    enc.send_encrypted(&serde_json::to_vec(&b1).unwrap())
+        .unwrap();
+    assert!(matches!(
+        serde_json::from_slice(&enc.recv_encrypted().unwrap()).unwrap(),
+        NodeMessage::Ack
+    ));
+    let b2 = NodeMessage::SyncLwwResponse {
+        delta: make_map(3000, 4100),
+        has_more: false,
+    };
+    enc.send_encrypted(&serde_json::to_vec(&b2).unwrap())
+        .unwrap();
+    assert!(enc.recv_encrypted().is_err() && node.lww_snapshot().entries().is_empty());
 }
