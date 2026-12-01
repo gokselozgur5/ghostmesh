@@ -831,3 +831,49 @@ fn test_repro_zero_byte_manifest_active_transfer_race() {
     send(&mut s1, &c0);
     assert!(s1.recv_encrypted().is_err());
 }
+
+#[test]
+fn test_peer_transfer_guard_drop_preserves_later_session() {
+    let mut rng = rand_core::OsRng;
+    let recv = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let peer = PeerIdentity::generate(&mut rng);
+    let data = vec![0x55u8; 80 * 1024];
+    let man = ChunkManifest::build("g.bin".into(), &data, 64 * 1024).unwrap();
+    let dial = || {
+        let s = TcpStream::connect(recv.local_addr()).unwrap();
+        client_handshake(s, &peer, &mut rand_core::OsRng).unwrap()
+    };
+    let tx = |c: &mut ghostmesh_net::handshake::EncryptedStream, m: &NodeMessage| {
+        c.send_encrypted(&serde_json::to_vec(m).unwrap()).unwrap();
+        let _: NodeMessage = serde_json::from_slice(&c.recv_encrypted().unwrap()).unwrap();
+    };
+    let chunk = |idx: usize| {
+        let c = &man.chunks[idx];
+        NodeMessage::SendFileChunk {
+            file_name: "g.bin".into(),
+            chunk_index: idx,
+            data: data[c.offset as usize..c.offset as usize + c.length].to_vec(),
+        }
+    };
+    let man_msg = NodeMessage::SendFileManifest {
+        manifest: man.clone(),
+    };
+    let (mut s1, mut s2) = (dial(), dial());
+    tx(&mut s1, &man_msg);
+    tx(&mut s1, &chunk(0));
+    tx(&mut s1, &chunk(1));
+    tx(&mut s2, &man_msg);
+    tx(&mut s2, &chunk(0));
+    drop(s1);
+    for _ in 0..40 {
+        if recv.active_peers() == 1 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(recv.active_peers(), 1);
+    assert_eq!(recv.transfer_states.lock().unwrap().len(), 1);
+    tx(&mut s2, &chunk(1));
+    assert_eq!(recv.completed_files.lock().unwrap()["g.bin"], data);
+    assert!(recv.transfer_states.lock().unwrap().is_empty());
+}
