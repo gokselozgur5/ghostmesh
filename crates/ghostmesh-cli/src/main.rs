@@ -40,11 +40,7 @@ fn main() {
             expect_no_args(&args[2..], "ghostmesh live-demo");
             ops::run_live_demo();
         }
-        "listen" => {
-            let ([addr], allow) =
-                take_allow_untrusted(&args[2..], "ghostmesh listen <addr> [--allow-untrusted]");
-            ops::run_listen(addr, allow);
-        }
+        "listen" => run_listen_cmd(&args[2..]),
         "send" => {
             let ([addr, file], allow) = take_allow_untrusted(
                 &args[2..],
@@ -77,6 +73,37 @@ fn run_tui_cmd(args: &[String]) {
         monitor::run_monitor(ticks);
     } else {
         monitor::run_live_monitor(ticks);
+    }
+}
+
+fn run_listen_cmd(args: &[String]) {
+    const USAGE: &str =
+        "ghostmesh listen <addr> [--allow-untrusted] [--out-dir <dir>] [--announce <addr>]";
+    let (mut allow, mut addr, mut out_dir, mut announce, mut i) = (false, None, None, None, 0);
+    while i < args.len() {
+        match args[i].as_str() {
+            "--allow-untrusted" => allow = true,
+            "--out-dir" => parse_unique_flag(&mut out_dir, args, &mut i, USAGE),
+            "--announce" => parse_unique_flag(&mut announce, args, &mut i, USAGE),
+            a if a.starts_with('-') || addr.is_some() => usage_exit(USAGE),
+            a => addr = Some(a),
+        }
+        i += 1;
+    }
+    let addr = addr.unwrap_or_else(|| usage_exit(USAGE));
+    ops::run_listen_with_options(addr, allow, out_dir.map(std::path::Path::new), announce);
+}
+
+fn parse_unique_flag<'a>(
+    slot: &mut Option<&'a str>,
+    args: &'a [String],
+    idx: &mut usize,
+    usage: &str,
+) {
+    *idx += 1;
+    let raw = args.get(*idx).unwrap_or_else(|| usage_exit(usage));
+    if raw.is_empty() || raw.starts_with('-') || slot.replace(raw).is_some() {
+        usage_exit(usage);
     }
 }
 
