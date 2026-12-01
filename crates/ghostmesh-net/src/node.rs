@@ -177,6 +177,9 @@ impl Drop for PeerTransferGuard {
     }
 }
 
+/// Callback invoked synchronously before acknowledging a completed file transfer.
+pub type CompletedHandler = Arc<dyn Fn(&str, &[u8]) -> Result<(), NodeError> + Send + Sync>;
+
 #[derive(Clone)]
 struct SessionState {
     lww_map: Arc<Mutex<LwwMap<String, String>>>,
@@ -184,6 +187,7 @@ struct SessionState {
     transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
     transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
     completed: Arc<Mutex<CompletedStore>>,
+    completed_handler: Arc<Mutex<Option<CompletedHandler>>>,
     peer_digests: Arc<Mutex<PeerDigests>>,
     peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
     shutdown: Arc<AtomicBool>,
@@ -251,6 +255,23 @@ fn store_completed_with_limits(
     }
     store.order.push_back(name.clone());
     store.files.insert(name, file);
+}
+
+fn finish_completed_file(
+    completed: &Mutex<CompletedStore>,
+    handler: &Mutex<Option<CompletedHandler>>,
+    name: String,
+    bytes: Vec<u8>,
+    manifest: &ChunkManifest,
+) -> Result<(), NodeError> {
+    let cb = lock_recover(handler).clone();
+    if let Some(cb) = cb {
+        return cb(&name, &bytes);
+    }
+    let file = CompletedFile::from_manifest(bytes, manifest);
+    let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
+    store_completed_with_limits(completed, name, file, limits);
+    Ok(())
 }
 
 pub type LwwDigest = BTreeMap<String, HlcTimestamp>;
@@ -554,6 +575,7 @@ pub struct MeshNode {
     transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
     transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
     completed: Arc<Mutex<CompletedStore>>,
+    completed_handler: Arc<Mutex<Option<CompletedHandler>>>,
     peer_rtts: Arc<Mutex<HashMap<PeerId, u64>>>,
     peer_rtt_order: Arc<Mutex<VecDeque<PeerId>>>,
     trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
@@ -587,6 +609,7 @@ impl MeshNode {
         let transfer_states = Arc::new(Mutex::new(HashMap::new()));
         let transfer_owners = Arc::new(Mutex::new(HashMap::new()));
         let completed = Arc::new(Mutex::new(CompletedStore::default()));
+        let completed_handler = Arc::new(Mutex::new(None));
         let peer_rtts = Arc::new(Mutex::new(HashMap::new()));
         let peer_rtt_order = Arc::new(Mutex::new(VecDeque::new()));
         let trusted_peers = Arc::new(Mutex::new(trusted_peers));
@@ -604,6 +627,7 @@ impl MeshNode {
             transfer_states,
             transfer_owners,
             completed,
+            completed_handler,
             peer_rtts,
             peer_rtt_order,
             trusted_peers,
@@ -784,6 +808,7 @@ impl MeshNode {
             transfer_states: Arc::clone(&self.transfer_states),
             transfer_owners: Arc::clone(&self.transfer_owners),
             completed: Arc::clone(&self.completed),
+            completed_handler: Arc::clone(&self.completed_handler),
             peer_digests: Arc::clone(&self.peer_lww_digests),
             peer_digest_order: Arc::clone(&self.peer_digest_order),
             shutdown: Arc::clone(&self.shutdown),
@@ -927,8 +952,12 @@ impl MeshNode {
         chunk: (PeerId, &str, usize, &[u8]),
         xfer: &Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
         owners: &Arc<Mutex<HashMap<(PeerId, String), u64>>>,
-        completed: &Arc<Mutex<CompletedStore>>,
+        completion: (
+            &Arc<Mutex<CompletedStore>>,
+            &Arc<Mutex<Option<CompletedHandler>>>,
+        ),
     ) -> Result<bool, NodeError> {
+        let (completed, completed_handler) = completion;
         let (peer, name, idx, data) = chunk;
         let key = (peer, name.to_string());
         let completed_state = {
@@ -959,9 +988,13 @@ impl MeshNode {
         };
         if let Some(state) = completed_state {
             let bytes = state.reassemble()?;
-            let file = CompletedFile::from_manifest(bytes, &state.manifest);
-            let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
-            store_completed_with_limits(completed, name.to_string(), file, limits);
+            finish_completed_file(
+                completed,
+                completed_handler,
+                name.to_string(),
+                bytes,
+                &state.manifest,
+            )?;
             return Ok(true);
         }
         Ok(false)
@@ -979,6 +1012,7 @@ impl MeshNode {
             transfer_states,
             transfer_owners,
             completed,
+            completed_handler,
             peer_digests,
             peer_digest_order,
             shutdown,
@@ -1102,9 +1136,13 @@ impl MeshNode {
                             owners.remove(&key);
                             transfer_guard.names.remove(&name);
                         }
-                        let file = CompletedFile::from_manifest(Vec::new(), &manifest);
-                        let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
-                        store_completed_with_limits(&completed, name, file, limits);
+                        finish_completed_file(
+                            &completed,
+                            &completed_handler,
+                            name,
+                            Vec::new(),
+                            &manifest,
+                        )?;
                     } else {
                         let new_state = TransferState::new(manifest)?;
                         {
@@ -1137,7 +1175,7 @@ impl MeshNode {
                         (remote_peer, &file_name, chunk_index, &data),
                         &transfer_states,
                         &transfer_owners,
-                        &completed,
+                        (&completed, &completed_handler),
                     )? {
                         transfer_guard.names.remove(&file_name);
                     }
