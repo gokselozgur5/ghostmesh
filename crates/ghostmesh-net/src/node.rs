@@ -487,36 +487,52 @@ impl MeshNode {
         let workers = Arc::clone(&self.workers);
 
         std::thread::spawn(move || {
-            let mut next_id = 0u64;
-            while !shutdown.load(Ordering::SeqCst) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        if shutdown.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        Self::dispatch_accepted_stream(
-                            stream,
-                            &mut next_id,
-                            &active_peers,
-                            &workers,
-                            &mut |s, g| {
-                                Self::spawn_peer_worker(
-                                    s,
-                                    Arc::clone(&identity),
-                                    state.clone(),
-                                    Arc::clone(&trusted_peers),
-                                    g,
-                                )
-                            },
-                        );
-                    }
-                    Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                        std::thread::sleep(Duration::from_millis(15));
-                    }
-                    Err(_) => break,
-                }
-            }
+            Self::accept_loop_with(
+                &shutdown,
+                &active_peers,
+                &workers,
+                || listener.accept().map(|(s, _)| s),
+                |s, g| {
+                    Self::spawn_peer_worker(
+                        s,
+                        Arc::clone(&identity),
+                        state.clone(),
+                        Arc::clone(&trusted_peers),
+                        g,
+                    )
+                },
+            );
         })
+    }
+
+    fn accept_loop_with(
+        shutdown: &AtomicBool,
+        active_peers: &Arc<AtomicUsize>,
+        workers: &Arc<Mutex<HashMap<u64, WorkerEntry>>>,
+        mut accept_next: impl FnMut() -> io::Result<TcpStream>,
+        mut spawn_worker: impl FnMut(TcpStream, WorkerGuard) -> JoinHandle<()>,
+    ) {
+        let mut next_id = 0u64;
+        while !shutdown.load(Ordering::SeqCst) {
+            match accept_next() {
+                Ok(stream) => {
+                    if shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    Self::dispatch_accepted_stream(
+                        stream,
+                        &mut next_id,
+                        active_peers,
+                        workers,
+                        &mut spawn_worker,
+                    );
+                }
+                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(15));
+                }
+                Err(_) => break,
+            }
+        }
     }
 
     fn dispatch_accepted_stream(
