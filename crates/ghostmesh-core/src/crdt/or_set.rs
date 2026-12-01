@@ -1,6 +1,15 @@
 use crate::identity::PeerId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use thiserror::Error;
+
+const MAX_REHYDRATED_SEQ: u64 = u64::MAX / 2;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum OrSetError {
+    #[error("or-set sequence counter exhausted")]
+    SequenceExhausted,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct Tag {
@@ -32,17 +41,30 @@ impl<T: Ord + Clone> OrSet<T> {
         }
     }
 
+    pub fn try_insert(&mut self, element: T) -> Result<Tag, OrSetError> {
+        let mut seq = self.next_seq;
+        loop {
+            seq = seq.checked_add(1).ok_or(OrSetError::SequenceExhausted)?;
+            let tag = Tag {
+                peer_id: self.peer_id,
+                seq,
+            };
+            let collides = self.removals.contains(&tag)
+                || (seq > MAX_REHYDRATED_SEQ && self.adds.iter().any(|r| r.tag == tag));
+            if !collides {
+                self.next_seq = seq;
+                self.adds.insert(ElementRecord {
+                    element,
+                    tag: tag.clone(),
+                });
+                return Ok(tag);
+            }
+        }
+    }
+
     pub fn insert(&mut self, element: T) -> Tag {
-        self.next_seq = self.next_seq.saturating_add(1);
-        let tag = Tag {
-            peer_id: self.peer_id,
-            seq: self.next_seq,
-        };
-        self.adds.insert(ElementRecord {
-            element,
-            tag: tag.clone(),
-        });
-        tag
+        self.try_insert(element)
+            .expect("OrSet local sequence counter exhausted")
     }
 
     pub fn remove(&mut self, element: &T) {
@@ -67,16 +89,18 @@ impl<T: Ord + Clone> OrSet<T> {
             .collect()
     }
 
+    fn adopt_remote_seq(&mut self, tag: &Tag) {
+        if tag.peer_id == self.peer_id && tag.seq <= MAX_REHYDRATED_SEQ && tag.seq > self.next_seq {
+            self.next_seq = tag.seq;
+        }
+    }
+
     pub fn merge(&mut self, other: Self) {
         for record in &other.adds {
-            if record.tag.peer_id == self.peer_id && record.tag.seq > self.next_seq {
-                self.next_seq = record.tag.seq;
-            }
+            self.adopt_remote_seq(&record.tag);
         }
         for tag in &other.removals {
-            if tag.peer_id == self.peer_id && tag.seq > self.next_seq {
-                self.next_seq = tag.seq;
-            }
+            self.adopt_remote_seq(tag);
         }
         self.adds.extend(other.adds);
         self.removals.extend(other.removals);
