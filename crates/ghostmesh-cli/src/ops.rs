@@ -1008,4 +1008,25 @@ mod tests {
         }
         let _ = fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn benchmark_pipelines_validates_bounds_and_metrics() {
+        assert!(benchmark_pipelines(0).is_err());
+        assert!(benchmark_pipelines(MAX_BENCH_BYTES + 1).is_err());
+        for size in [1, 65_536] {
+            let r = benchmark_pipelines(size).unwrap();
+            assert_eq!(r.bytes, size);
+            assert!(r.crdt_ops >= 256 * 6);
+            for v in [
+                r.blake3_ms,
+                r.blake3_mb_s,
+                r.aead_ms,
+                r.aead_mb_s,
+                r.crdt_ms,
+                r.crdt_ops_s,
+            ] {
+                assert!(v.is_finite() && v > 0.0, "invalid metric {v}");
+            }
+        }
+    }
 }
