@@ -85,14 +85,22 @@ fn run_discover_cmd(args: &[String]) {
     discover::run_discover(timeout_ms, json);
 }
 
+fn usage_exit(usage: &str) -> ! {
+    eprintln!("Usage: {usage}");
+    std::process::exit(1);
+}
+
 fn run_sync_cmd(args: &[String]) {
-    let json = args.iter().any(|a| a == "--json");
-    let bad_flag = args.iter().any(|a| a.starts_with('-') && a != "--json");
-    match args.iter().find(|a| !a.starts_with('-')) {
-        Some(dir) if !bad_flag => ops::run_sync(dir, json),
-        _ => {
-            eprintln!("Usage: ghostmesh sync <dir> [--json]");
-            std::process::exit(1);
+    const USAGE: &str = "ghostmesh sync <dir> [--json]";
+    let (mut json, mut dir) = (false, None);
+    for arg in args {
+        if arg == "--json" {
+            json = true;
+        } else if arg.starts_with('-') || dir.is_some() {
+            usage_exit(USAGE);
+        } else {
+            dir = Some(arg.as_str());
         }
     }
+    ops::run_sync(dir.unwrap_or_else(|| usage_exit(USAGE)), json);
 }
