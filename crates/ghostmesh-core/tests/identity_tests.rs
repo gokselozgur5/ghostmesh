@@ -1,5 +1,5 @@
 use ghostmesh_core::identity::*;
-use ghostmesh_core::PeerAnnouncement;
+use ghostmesh_core::{AnnouncementError, PeerAnnouncement};
 
 #[test]
 fn deterministic_seed_peer_id() {
@@ -89,4 +89,48 @@ fn announcement_window_handles_u64_saturation_bounds() {
 
     assert_eq!(min_ts.verify_within_window(u64::MAX, u64::MAX, 0), Ok(()));
     assert_eq!(max_ts.verify_within_window(0, 0, u64::MAX), Ok(()));
+}
+
+#[test]
+fn announcement_window_rejects_expired_and_future_skewed() {
+    let identity = PeerIdentity::from_seed(&[23u8; 32]);
+    let now_ms = 1_700_000_000_000u64;
+    let max_age_ms = 30_000u64;
+    let max_skew_ms = 5_000u64;
+
+    let expired = PeerAnnouncement::new(&identity, now_ms - max_age_ms - 1);
+    assert_eq!(
+        expired.verify_within_window(now_ms, max_age_ms, max_skew_ms),
+        Err(AnnouncementError::Expired {
+            age_ms: max_age_ms + 1,
+            max_age_ms,
+        })
+    );
+
+    let skewed = PeerAnnouncement::new(&identity, now_ms + max_skew_ms + 1);
+    assert_eq!(
+        skewed.verify_within_window(now_ms, max_age_ms, max_skew_ms),
+        Err(AnnouncementError::FutureSkew {
+            skew_ms: max_skew_ms + 1,
+            max_skew_ms,
+        })
+    );
+
+    let min_ts = PeerAnnouncement::new(&identity, 0);
+    assert_eq!(
+        min_ts.verify_within_window(u64::MAX, 1_000, 1_000),
+        Err(AnnouncementError::Expired {
+            age_ms: u64::MAX,
+            max_age_ms: 1_000,
+        })
+    );
+
+    let max_ts = PeerAnnouncement::new(&identity, u64::MAX);
+    assert_eq!(
+        max_ts.verify_within_window(0, 1_000, 1_000),
+        Err(AnnouncementError::FutureSkew {
+            skew_ms: u64::MAX,
+            max_skew_ms: 1_000,
+        })
+    );
 }
