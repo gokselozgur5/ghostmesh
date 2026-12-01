@@ -28,14 +28,43 @@ fn test_write_and_read_frame() {
     assert_eq!(decoded, payload);
 }
 
+fn assert_frame_too_large<T: std::fmt::Debug>(res: Result<T, WireError>, expected_len: usize) {
+    match res {
+        Err(WireError::FrameTooLarge(got, max)) => {
+            assert_eq!(got, expected_len);
+            assert_eq!(max, MAX_FRAME_BYTES);
+        }
+        other => panic!("expected FrameTooLarge({expected_len}), got {other:?}"),
+    }
+}
+
+#[test]
+fn test_exact_max_frame_bytes_roundtrip() {
+    let payload = vec![0x5A; MAX_FRAME_BYTES];
+    let mut buf = Vec::new();
+    write_frame(&mut buf, &payload).unwrap();
+    assert_eq!(buf.len(), 4 + MAX_FRAME_BYTES);
+    assert_eq!(&buf[..4], &(MAX_FRAME_BYTES as u32).to_be_bytes());
+    let decoded = read_frame(&mut Cursor::new(&buf)).unwrap();
+    assert_eq!(decoded, payload);
+}
+
+#[test]
+fn test_oversized_write_frame_rejection() {
+    let oversized = vec![0xA5; MAX_FRAME_BYTES + 1];
+    let mut buf = Vec::new();
+    assert_frame_too_large(write_frame(&mut buf, &oversized), MAX_FRAME_BYTES + 1);
+    assert!(buf.is_empty());
+}
+
 #[test]
 fn test_oversized_frame_rejection() {
-    let mut invalid_header = Vec::new();
-    let excessive_len = (MAX_FRAME_BYTES as u32 + 1).to_be_bytes();
-    invalid_header.extend_from_slice(&excessive_len);
-    let mut cursor = Cursor::new(invalid_header);
-    let result = read_frame(&mut cursor);
-    assert!(result.is_err());
+    for excessive_len in [MAX_FRAME_BYTES + 1, u32::MAX as usize] {
+        let mut invalid_header = Vec::new();
+        invalid_header.extend_from_slice(&(excessive_len as u32).to_be_bytes());
+        let mut cursor = Cursor::new(invalid_header);
+        assert_frame_too_large(read_frame(&mut cursor), excessive_len);
+    }
 }
 
 fn assert_unexpected_eof(bytes: &[u8]) {
