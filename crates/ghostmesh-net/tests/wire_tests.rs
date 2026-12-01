@@ -113,3 +113,33 @@ fn test_truncated_payload_returns_unexpected_eof() {
         assert_unexpected_eof(&frame);
     }
 }
+
+#[test]
+fn test_empty_raw_frame_roundtrip() {
+    let mut buf = Vec::new();
+    write_frame(&mut buf, &[]).unwrap();
+    assert_eq!(buf, [0, 0, 0, 0]);
+    let decoded = read_frame(&mut Cursor::new(&buf)).unwrap();
+    assert!(decoded.is_empty());
+}
+
+#[test]
+fn test_empty_payload_roundtrip_for_all_message_kinds() {
+    let mut stream = Vec::new();
+    for kind in ALL_KINDS {
+        let mut single = Vec::new();
+        write_frame(&mut single, &[kind.to_u8()]).unwrap();
+        let decoded = read_frame(&mut Cursor::new(&single)).unwrap();
+        assert_eq!(decoded, vec![kind.to_u8()]);
+        assert_eq!(MessageKind::from_u8(decoded[0]).unwrap(), kind);
+        assert!(decoded[1..].is_empty());
+        stream.extend_from_slice(&single);
+    }
+    let mut cursor = Cursor::new(&stream);
+    for expected in ALL_KINDS {
+        let decoded = read_frame(&mut cursor).unwrap();
+        assert_eq!(MessageKind::from_u8(decoded[0]).unwrap(), expected);
+        assert!(decoded[1..].is_empty());
+    }
+    assert_unexpected_eof(&stream[stream.len()..]);
+}
