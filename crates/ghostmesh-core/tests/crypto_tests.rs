@@ -81,3 +81,41 @@ fn non_contributory_diffie_hellman_fails() {
     let res = alice_kx.derive_session_keys(&low_order_pub, true);
     assert_eq!(res.unwrap_err(), CryptoError::InvalidPeerPublicKey);
 }
+
+#[test]
+fn rekey_resets_nonce_and_keeps_peers_in_sync() {
+    let mut rng = OsRng;
+    let alice_kx = KeyExchange::new(&mut rng);
+    let bob_kx = KeyExchange::new(&mut rng);
+    let alice_pub = *alice_kx.public_key();
+    let bob_pub = *bob_kx.public_key();
+
+    let (mut alice_tx, _) = alice_kx.derive_session_keys(&bob_pub, true).unwrap();
+    let (_, mut bob_rx) = bob_kx.derive_session_keys(&alice_pub, false).unwrap();
+
+    for msg in [b"epoch0-0".as_slice(), b"epoch0-1".as_slice()] {
+        let (nonce, ct) = alice_tx.encrypt(msg).unwrap();
+        assert_eq!(bob_rx.decrypt(nonce, &ct).unwrap(), msg);
+    }
+    assert_eq!(alice_tx.epoch(), 0);
+    assert_eq!(alice_tx.next_nonce(), 2);
+
+    alice_tx.rekey(b"epoch-1");
+    bob_rx.rekey(b"epoch-1");
+    assert_eq!(alice_tx.epoch(), 1);
+    assert_eq!(bob_rx.epoch(), 1);
+    assert_eq!(alice_tx.next_nonce(), 0);
+    assert_eq!(bob_rx.next_nonce(), 0);
+
+    let (n1, ct1) = alice_tx.encrypt(b"epoch1-0").unwrap();
+    assert_eq!(n1, 0);
+    assert_eq!(bob_rx.decrypt(n1, &ct1).unwrap(), b"epoch1-0");
+
+    alice_tx.rekey(b"epoch-2");
+    bob_rx.rekey(b"epoch-2");
+    assert_eq!(alice_tx.epoch(), 2);
+    assert_eq!(alice_tx.next_nonce(), 0);
+    let (n2, ct2) = alice_tx.encrypt(b"epoch2-0").unwrap();
+    assert_eq!(n2, 0);
+    assert_eq!(bob_rx.decrypt(n2, &ct2).unwrap(), b"epoch2-0");
+}
