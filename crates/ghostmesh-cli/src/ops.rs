@@ -346,3 +346,46 @@ pub fn run_sync(dir_str: &str, json: bool) {
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn utf8_file_name_rejects_missing_and_non_utf8_names() {
+        assert!(utf8_file_name(Path::new("")).is_err());
+        assert!(utf8_file_name(Path::new(".")).is_err());
+        assert!(utf8_file_name(Path::new("/")).is_err());
+        assert_eq!(utf8_file_name(Path::new("/tmp/ok.bin")).unwrap(), "ok.bin");
+        #[cfg(unix)]
+        {
+            use std::ffi::OsStr;
+            use std::os::unix::ffi::OsStrExt;
+            let raw = Path::new(OsStr::from_bytes(b"dir/bad_\xff.bin"));
+            assert!(utf8_file_name(raw).unwrap_err().contains("non-UTF-8"));
+        }
+    }
+
+    #[test]
+    fn verify_file_rejects_size_and_hash_mismatches() {
+        let base = std::env::temp_dir().join(format!("ghostmesh_ops_unit_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(&base).unwrap();
+        let (src, mf) = (base.join("data.bin"), base.join("data.json"));
+        fs::write(&src, b"abcdef").unwrap();
+        fs::write(&mf, pack_file(&src).unwrap()).unwrap();
+        assert!(verify_file(&mf, &src).is_ok());
+
+        fs::write(&src, b"abcde").unwrap();
+        assert!(verify_file(&mf, &src)
+            .unwrap_err()
+            .contains("size mismatch"));
+        fs::write(&src, b"abcdefg").unwrap();
+        assert!(verify_file(&mf, &src)
+            .unwrap_err()
+            .contains("size mismatch"));
+        fs::write(&src, b"abcdez").unwrap();
+        assert!(verify_file(&mf, &src).unwrap_err().contains("verification"));
+        let _ = fs::remove_dir_all(&base);
+    }
+}
