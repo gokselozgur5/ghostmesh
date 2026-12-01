@@ -1121,3 +1121,45 @@ fn test_lww_incremental_push_filters_against_session_digest() {
     node.sync_lww_with(addr).unwrap();
     h.join().unwrap();
 }
+
+#[test]
+fn test_lww_response_empty_has_more_and_continuation_guards() {
+    let mut rng = rand_core::OsRng;
+    let (node, rogue) = (
+        MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap(),
+        PeerIdentity::generate(&mut rng),
+    );
+    let dial = || {
+        let s = TcpStream::connect(node.local_addr()).unwrap();
+        client_handshake(s, &rogue, &mut rand_core::OsRng).unwrap()
+    };
+    let mut e1 = dial();
+    let empty_more = NodeMessage::SyncLwwResponse {
+        delta: LwwMap::new(),
+        has_more: true,
+    };
+    e1.send_encrypted(&serde_json::to_vec(&empty_more).unwrap())
+        .unwrap();
+    assert!(e1.recv_encrypted().is_err());
+
+    let mut e2 = dial();
+    let mut one = LwwMap::new();
+    one.set(
+        "k".into(),
+        "v".into(),
+        HlcTimestamp::new(1, 0, rogue.peer_id()),
+    );
+    let part = NodeMessage::SyncLwwResponse {
+        delta: one,
+        has_more: true,
+    };
+    e2.send_encrypted(&serde_json::to_vec(&part).unwrap())
+        .unwrap();
+    assert!(matches!(
+        serde_json::from_slice(&e2.recv_encrypted().unwrap()).unwrap(),
+        NodeMessage::Ack
+    ));
+    e2.send_encrypted(&serde_json::to_vec(&NodeMessage::Ping { nonce: 7 }).unwrap())
+        .unwrap();
+    assert!(e2.recv_encrypted().is_err() && node.lww_snapshot().entries().is_empty());
+}
