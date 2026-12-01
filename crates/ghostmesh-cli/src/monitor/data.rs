@@ -141,7 +141,9 @@ impl MonitorState {
             }
         }
         if let Ok(xfers) = node.transfer_states.lock() {
-            for st in xfers.values() {
+            let mut active: Vec<_> = xfers.values().collect();
+            active.sort_by(|a, b| a.manifest.file_name.cmp(&b.manifest.file_name));
+            for st in active {
                 let total = st.manifest.chunks.len();
                 s.transfers.push(TransferProgress {
                     file_name: st.manifest.file_name.clone(),
@@ -150,6 +152,24 @@ impl MonitorState {
                     total_bytes: st.manifest.total_size,
                     root_hash_prefix: blake3::Hash::from(st.manifest.root_hash).to_hex()[..8]
                         .into(),
+                });
+            }
+        }
+        if let Ok(comp) = node.completed_files.lock() {
+            let mut files: Vec<_> = comp.iter().collect();
+            files.sort_by(|a, b| a.0.cmp(b.0));
+            for (name, bytes) in files {
+                if s.transfers.iter().any(|t| &t.file_name == name) {
+                    continue;
+                }
+                let chunks = bytes.len().div_ceil(64 * 1024).max(1);
+                let hash_hex = blake3::hash(bytes).to_hex();
+                s.transfers.push(TransferProgress {
+                    file_name: name.clone(),
+                    total_chunks: chunks,
+                    completed_chunks: chunks,
+                    total_bytes: bytes.len() as u64,
+                    root_hash_prefix: hash_hex[..8].into(),
                 });
             }
         }
