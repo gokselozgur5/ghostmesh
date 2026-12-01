@@ -16,6 +16,12 @@ pub enum SyncError {
     Transfer(#[from] TransferError),
     #[error("path is not a directory: {0}")]
     NotADirectory(PathBuf),
+    #[error("non-UTF-8 path encountered: {0}")]
+    NonUtf8Path(PathBuf),
+    #[error("invalid path segment in {0}")]
+    InvalidPath(PathBuf),
+    #[error("duplicate normalized relative path: {0}")]
+    DuplicatePath(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
