@@ -58,6 +58,36 @@ pub struct MonitorState {
     pub events: Vec<String>,
 }
 
+fn hash_prefix(root_hash: [u8; 32]) -> String {
+    blake3::Hash::from(root_hash).to_hex()[..8].into()
+}
+
+fn snapshot_active_transfers(node: &MeshNode) -> Vec<TransferProgress> {
+    let Ok(xfers) = node.transfer_states.lock() else {
+        return Vec::new();
+    };
+    let mut active: Vec<_> = xfers.iter().collect();
+    active.sort_by(|(ka, a), (kb, b)| {
+        a.manifest
+            .file_name
+            .cmp(&b.manifest.file_name)
+            .then_with(|| ka.0.cmp(&kb.0))
+    });
+    active
+        .into_iter()
+        .map(|(_, st)| {
+            let total = st.manifest.chunks.len();
+            TransferProgress {
+                file_name: st.manifest.file_name.clone(),
+                total_chunks: total,
+                completed_chunks: total.saturating_sub(st.missing_chunks().len()),
+                total_bytes: st.manifest.total_size,
+                root_hash_prefix: hash_prefix(st.manifest.root_hash),
+            }
+        })
+        .collect()
+}
+
 impl MonitorState {
     pub fn new() -> Self {
         Self {
@@ -117,9 +147,10 @@ impl MonitorState {
             );
         }
         let active_conns = node.active_peers();
+        let active_xfers = snapshot_active_transfers(node);
         let completed = node.completed_snapshots();
         let done = completed.len();
-        let has_active_xfer = node.transfer_states.lock().is_ok_and(|x| !x.is_empty());
+        let has_active_xfer = !active_xfers.is_empty();
         let mk = |id, name, a, status, links| MonitorNode {
             id,
             name,
@@ -161,32 +192,15 @@ impl MonitorState {
                 s.matrix[i][0] = Some(ms);
             }
         }
-        if let Ok(xfers) = node.transfer_states.lock() {
-            let mut active: Vec<_> = xfers.values().collect();
-            active.sort_by(|a, b| a.manifest.file_name.cmp(&b.manifest.file_name));
-            for st in active {
-                let total = st.manifest.chunks.len();
-                s.transfers.push(TransferProgress {
-                    file_name: st.manifest.file_name.clone(),
-                    total_chunks: total,
-                    completed_chunks: total.saturating_sub(st.missing_chunks().len()),
-                    total_bytes: st.manifest.total_size,
-                    root_hash_prefix: blake3::Hash::from(st.manifest.root_hash).to_hex()[..8]
-                        .into(),
-                });
-            }
-        }
+        s.transfers.extend(active_xfers);
         for meta in completed {
-            if s.transfers.iter().any(|t| t.file_name == meta.file_name) {
-                continue;
-            }
             let chunks = meta.chunk_count as usize;
             s.transfers.push(TransferProgress {
                 file_name: meta.file_name,
                 total_chunks: chunks,
                 completed_chunks: chunks,
                 total_bytes: meta.total_bytes,
-                root_hash_prefix: blake3::Hash::from(meta.root_hash).to_hex()[..8].into(),
+                root_hash_prefix: hash_prefix(meta.root_hash),
             });
         }
         s.add_event(format!(
