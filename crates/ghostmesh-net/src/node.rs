@@ -560,6 +560,14 @@ fn merge_lww_guard(
     Ok(())
 }
 
+fn merge_lww_bounded(
+    target: &Mutex<LwwMap<String, String>>,
+    incoming: LwwMap<String, String>,
+    max_entries: usize,
+) -> Result<(), NodeError> {
+    merge_lww_guard(&mut lock_recover(target), incoming, max_entries)
+}
+
 fn recv_or_set_payload(enc: &mut EncryptedStream) -> Result<OrSet<String>, NodeError> {
     let (mut buf, mut has_more) = match recv_msg(enc)? {
         NodeMessage::SyncOrSetResponse { state } => return Ok(state),
@@ -1070,6 +1078,8 @@ impl MeshNode {
             owners: Arc::clone(&transfer_owners),
         };
         let mut pending_lww_known: Option<(LwwDigest, usize)> = None;
+        let mut pending_lww_delta: Option<LwwMap<String, String>> = None;
+        let mut lww_resp_bytes = 0usize;
         let mut pending_or_set: Option<Vec<u8>> = None;
         while !shutdown.load(Ordering::SeqCst) {
             let Ok(plaintext) = enc.recv_encrypted() else {
@@ -1082,6 +1092,11 @@ impl MeshNode {
             if pending_lww_known.is_some() && !matches!(msg, NodeMessage::SyncLwwRequest { .. }) {
                 return Err(NodeError::Protocol(
                     "expected SyncLwwRequest continuation".into(),
+                ));
+            }
+            if pending_lww_delta.is_some() && !matches!(msg, NodeMessage::SyncLwwResponse { .. }) {
+                return Err(NodeError::Protocol(
+                    "expected SyncLwwResponse continuation".into(),
                 ));
             }
             if pending_or_set.is_some() && !matches!(msg, NodeMessage::SyncOrSetChunk { .. }) {
@@ -1131,10 +1146,28 @@ impl MeshNode {
                         }
                     }
                 }
-                NodeMessage::SyncLwwResponse { delta, .. } => {
-                    let summary = lww_summary(&delta);
-                    lock_recover(&lww_map).merge(delta);
-                    record_peer_digest(&peer_digests, &peer_digest_order, remote_peer, &summary);
+                NodeMessage::SyncLwwResponse { delta, has_more } => {
+                    if delta.entries().is_empty() && has_more {
+                        return Err(NodeError::Protocol("empty SyncLwwResponse batch".into()));
+                    }
+                    lww_resp_bytes = lww_resp_bytes.saturating_add(json_byte_len(&delta)?);
+                    if lww_resp_bytes > MAX_CRDT_SYNC_BYTES {
+                        return Err(NodeError::Protocol("oversized LWW sync payload".into()));
+                    }
+                    let mut acc = pending_lww_delta.take().unwrap_or_default();
+                    merge_lww_guard(&mut acc, delta, MAX_LWW_ENTRIES)?;
+                    if has_more {
+                        pending_lww_delta = Some(acc);
+                    } else {
+                        let summary = lww_summary(&acc);
+                        merge_lww_bounded(&lww_map, acc, MAX_LWW_ENTRIES)?;
+                        record_peer_digest(
+                            &peer_digests,
+                            &peer_digest_order,
+                            remote_peer,
+                            &summary,
+                        );
+                    }
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SyncOrSetRequest => {
