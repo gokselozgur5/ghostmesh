@@ -37,7 +37,7 @@ pub enum NodeError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum NodeMessage {
     SyncLwwRequest {
-        since: Option<HlcTimestamp>,
+        known: LwwDigest,
     },
     SyncLwwResponse {
         delta: LwwMap<String, String>,
@@ -69,7 +69,7 @@ pub enum NodeMessage {
 
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -91,6 +91,28 @@ struct SessionState {
     completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     rx_watermarks: Arc<Mutex<HashMap<PeerId, HlcTimestamp>>>,
     tx_watermarks: Arc<Mutex<HashMap<PeerId, HlcTimestamp>>>,
+}
+
+pub type LwwDigest = BTreeMap<String, HlcTimestamp>;
+
+fn lww_summary(map: &LwwMap<String, String>) -> LwwDigest {
+    map.entries()
+        .iter()
+        .map(|(k, e)| (k.clone(), e.timestamp))
+        .collect()
+}
+
+fn lww_delta_against(map: &LwwMap<String, String>, known: &LwwDigest) -> LwwMap<String, String> {
+    let mut delta = LwwMap::new();
+    for (k, entry) in map.entries() {
+        if known.get(k).is_none_or(|ts| entry.timestamp > *ts) {
+            match &entry.value {
+                Some(v) => delta.set(k.clone(), v.clone(), entry.timestamp),
+                None => delta.delete(k.clone(), entry.timestamp),
+            }
+        }
+    }
+    delta
 }
 
 fn max_delta_timestamp(delta: &LwwMap<String, String>) -> Option<HlcTimestamp> {
@@ -312,9 +334,9 @@ impl MeshNode {
         while let Ok(plaintext) = enc.recv_encrypted() {
             let msg: NodeMessage = serde_json::from_slice(&plaintext)?;
             match msg {
-                NodeMessage::SyncLwwRequest { since } => {
-                    let delta = lww_map.lock().unwrap().delta_since(since.as_ref());
-                    let sent_max = max_delta_timestamp(&delta).max(since);
+                NodeMessage::SyncLwwRequest { known } => {
+                    let delta = lww_delta_against(&lww_map.lock().unwrap(), &known);
+                    let sent_max = max_delta_timestamp(&delta).max(known.values().copied().max());
                     advance_watermark(&tx_watermarks, remote_peer, sent_max);
                     let resp = NodeMessage::SyncLwwResponse { delta };
                     enc.send_encrypted(&serde_json::to_vec(&resp)?)?;
@@ -400,8 +422,8 @@ impl MeshNode {
     pub fn sync_lww_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
         let mut enc = self.connect_peer(peer_addr)?;
         let peer = enc.remote_peer();
-        let since = self.peer_lww_watermarks.lock().unwrap().get(&peer).copied();
-        enc.send_encrypted(&serde_json::to_vec(&NodeMessage::SyncLwwRequest { since })?)?;
+        let known = lww_summary(&self.lww_map.lock().unwrap());
+        enc.send_encrypted(&serde_json::to_vec(&NodeMessage::SyncLwwRequest { known })?)?;
         let resp: NodeMessage = serde_json::from_slice(&enc.recv_encrypted()?)?;
         let delta = match resp {
             NodeMessage::SyncLwwResponse { delta } => delta,
