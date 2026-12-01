@@ -125,3 +125,44 @@ fn test_two_node_orset_sync_and_add_wins() {
     assert!(!final_a.contains("alpha"));
     assert!(final_a.contains("beta") && final_a.contains("shared"));
 }
+
+#[test]
+fn test_incremental_lww_sync_uses_peer_watermarks() {
+    let mut rng = rand_core::OsRng;
+    let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let put = |n: &MeshNode, k: &str, v: &str, ms: u64| {
+        let ts = HlcTimestamp::new(ms, 0, n.peer_id());
+        n.lww_map.lock().unwrap().set(k.into(), v.into(), ts);
+        ts
+    };
+    let wm = |n: &MeshNode, peer| n.peer_lww_watermarks.lock().unwrap().get(&peer).copied();
+
+    let ts_100 = put(&node_a, "k1", "v1", 100);
+    let ts_200 = put(&node_b, "k2", "v2", 200);
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+    assert_eq!(wm(&node_a, node_b.peer_id()), Some(ts_200));
+    assert_eq!(wm(&node_b, node_a.peer_id()), Some(ts_100));
+
+    put(&node_a, "stale_a", "skip", 150);
+    let ts_400 = put(&node_a, "fresh_a", "new_a", 400);
+    put(&node_b, "stale_b", "skip", 150);
+    let ts_300 = put(&node_b, "fresh_b", "new_b", 300);
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+
+    let map_a = node_a.lww_map.lock().unwrap();
+    let map_b = node_b.lww_map.lock().unwrap();
+    assert_eq!(
+        map_a.get(&"fresh_b".into()).map(String::as_str),
+        Some("new_b")
+    );
+    assert_eq!(map_a.get(&"stale_b".into()), None);
+    assert_eq!(
+        map_b.get(&"fresh_a".into()).map(String::as_str),
+        Some("new_a")
+    );
+    assert_eq!(map_b.get(&"stale_a".into()), None);
+    drop((map_a, map_b));
+    assert_eq!(wm(&node_a, node_b.peer_id()), Some(ts_300));
+    assert_eq!(wm(&node_b, node_a.peer_id()), Some(ts_400));
+}
