@@ -1743,4 +1743,39 @@ mod tests {
         node.set_trusted_peers(Some(HashSet::from([peer.peer_id()])));
         assert!(node.trusted_peers().is_some());
     }
+
+    #[test]
+    fn poisoned_transfer_locks_survive_manifest_and_cleanup() {
+        let (node, sender) = (loopback_node(), loopback_node());
+        poison_lock(&node.transfer_states);
+        poison_lock(&node.transfer_owners);
+        let raw = vec![0x5Au8; 80 * 1024];
+        let man = ChunkManifest::build("part.bin".into(), &raw, 64 * 1024).unwrap();
+        let mut s = crate::handshake::client_handshake(
+            TcpStream::connect(node.local_addr()).unwrap(),
+            &sender.identity,
+            &mut rand_core::OsRng,
+        )
+        .unwrap();
+        let msg = NodeMessage::SendFileManifest { manifest: man };
+        s.send_encrypted(&serde_json::to_vec(&msg).unwrap())
+            .unwrap();
+        let _ = s.recv_encrypted().unwrap();
+        assert_eq!(node.active_transfer_snapshots().len(), 1);
+        drop(s);
+        for _ in 0..40 {
+            if node.active_transfer_snapshots().is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(node.active_transfer_snapshots().is_empty());
+        sender
+            .send_file_to(node.local_addr(), "ok.bin", b"ok")
+            .unwrap();
+        assert_eq!(
+            node.completed_file_bytes("ok.bin").as_deref(),
+            Some(&b"ok"[..])
+        );
+    }
 }
