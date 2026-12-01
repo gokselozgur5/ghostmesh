@@ -103,3 +103,38 @@ fn apply_manifests_preserves_hlc_causality_and_tombstones_orphans() {
     orphan.apply_manifests(&[], 1000);
     assert_eq!(orphan.file_hashes.get(&"orphan.txt".to_string()), None);
 }
+
+#[test]
+fn sync_state_merge_handles_skew_deletion_and_recreation() {
+    let p_a = PeerId([1u8; 32]);
+    let p_b = PeerId([2u8; 32]);
+    let p_c = PeerId([3u8; 32]);
+    let file_m = vec![ChunkManifest::build("note.txt".into(), b"data", 1024).unwrap()];
+    let mut remote = SyncState::from_manifests(p_b, &file_m, 5000);
+    let skewed_ts = HlcTimestamp::new(9000, 3, p_c);
+    remote
+        .file_hashes
+        .set("skew.txt".into(), "h1".into(), skewed_ts);
+    remote.active_files.insert("skew.txt".into());
+
+    let mut local = SyncState::new(p_a);
+    local.merge(&remote, 1000);
+    assert!(local.hlc > skewed_ts);
+    assert!(local.active_files.contains(&"note.txt".to_string()));
+    assert!(local.active_files.contains(&"skew.txt".to_string()));
+
+    // Delete locally under backward clock skew and propagate back to remote.
+    local.apply_manifests(&[], 1000);
+    let stable_hlc = local.hlc;
+    local.apply_manifests(&[], 1000);
+    assert_eq!(local.hlc, stable_hlc);
+    remote.merge(&local, 1000);
+    assert_eq!(remote.file_hashes.get(&"note.txt".to_string()), None);
+    assert!(!remote.active_files.contains(&"note.txt".to_string()));
+
+    // Recreate note.txt on local over the converged tombstone under clock skew.
+    local.apply_manifests(&file_m, 1500);
+    remote.merge(&local, 1500);
+    assert!(remote.active_files.contains(&"note.txt".to_string()));
+    assert!(remote.file_hashes.get(&"note.txt".to_string()).is_some());
+}
