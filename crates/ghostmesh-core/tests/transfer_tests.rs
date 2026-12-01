@@ -1,5 +1,7 @@
-use ghostmesh_core::transfer::{ChunkManifest, TransferError, TransferState};
+use ghostmesh_core::transfer::{ChunkManifest, DiskTransferState, TransferError, TransferState};
+use std::fs;
 use std::io::{self, Cursor, Read};
+use std::path::PathBuf;
 
 #[test]
 fn chunking_manifest_and_reassembly() {
@@ -238,4 +240,30 @@ fn validate_rejects_root_hash_mismatch_and_invalid_chunk_sizes() {
         zero_len.validate(u64::MAX),
         Err(TransferError::CorruptChunkList)
     );
+}
+
+fn temp_sink_path(tag: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("ghostmesh_disk_{}_{tag}.bin", std::process::id()))
+}
+
+#[test]
+fn disk_transfer_state_out_of_order_duplicates_and_parity() {
+    let raw = b"Ghostmesh disk transfer test payload spanning five distinct chunks!!";
+    let manifest = ChunkManifest::build("out.bin".into(), raw, 16).unwrap();
+    assert_eq!(manifest.chunks.len(), 5);
+    let path = temp_sink_path("ooo");
+    let _ = fs::remove_file(&path);
+    let mut state = DiskTransferState::create(manifest.clone(), &path).unwrap();
+    assert_eq!(state.missing_chunks(), vec![0, 1, 2, 3, 4]);
+    for idx in [3usize, 1, 4, 0, 1, 2, 3] {
+        let c = &manifest.chunks[idx];
+        let slice = &raw[c.offset as usize..c.offset as usize + c.length];
+        state.verify_and_store_chunk(idx, slice).unwrap();
+        assert!(state.is_chunk_received(idx));
+    }
+    assert!(state.is_complete());
+    assert!(state.missing_chunks().is_empty());
+    assert_eq!(state.finalize_and_verify().unwrap(), manifest.root_hash);
+    assert_eq!(fs::read(&path).unwrap(), raw);
+    let _ = fs::remove_file(&path);
 }
