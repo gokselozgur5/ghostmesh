@@ -70,6 +70,14 @@ impl Drop for PeerSlotGuard {
     }
 }
 
+#[derive(Clone)]
+struct SessionState {
+    lww_map: Arc<Mutex<LwwMap<String, String>>>,
+    or_set: Arc<Mutex<OrSet<String>>>,
+    transfer_states: Arc<Mutex<HashMap<String, TransferState>>>,
+    completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+}
+
 pub struct MeshNode {
     pub identity: Arc<PeerIdentity>,
     pub local_addr: SocketAddr,
@@ -127,12 +135,18 @@ impl MeshNode {
         self.local_addr
     }
 
+    fn session_state(&self) -> SessionState {
+        SessionState {
+            lww_map: Arc::clone(&self.lww_map),
+            or_set: Arc::clone(&self.or_set),
+            transfer_states: Arc::clone(&self.transfer_states),
+            completed_files: Arc::clone(&self.completed_files),
+        }
+    }
+
     fn start_accept_loop(&self, listener: TcpListener) -> JoinHandle<()> {
         let identity = Arc::clone(&self.identity);
-        let lww_map = Arc::clone(&self.lww_map);
-        let or_set = Arc::clone(&self.or_set);
-        let transfer_states = Arc::clone(&self.transfer_states);
-        let completed_files = Arc::clone(&self.completed_files);
+        let state = self.session_state();
         let active_peers = Arc::clone(&self.active_peers);
         let shutdown = Arc::clone(&self.shutdown);
 
@@ -151,10 +165,7 @@ impl MeshNode {
                         Self::spawn_peer_worker(
                             stream,
                             Arc::clone(&identity),
-                            Arc::clone(&lww_map),
-                            Arc::clone(&or_set),
-                            Arc::clone(&transfer_states),
-                            Arc::clone(&completed_files),
+                            state.clone(),
                             guard,
                         );
                     }
@@ -170,17 +181,14 @@ impl MeshNode {
     fn spawn_peer_worker(
         stream: TcpStream,
         identity: Arc<PeerIdentity>,
-        lww: Arc<Mutex<LwwMap<String, String>>>,
-        ors: Arc<Mutex<OrSet<String>>>,
-        xfer: Arc<Mutex<HashMap<String, TransferState>>>,
-        comp: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        state: SessionState,
         slot_guard: PeerSlotGuard,
     ) {
         std::thread::spawn(move || {
             let _guard = slot_guard;
             let mut rng = rand_core::OsRng;
             if let Ok(mut enc) = crate::handshake::server_handshake(stream, &identity, &mut rng) {
-                let _ = Self::handle_peer_session(&mut enc, lww, ors, xfer, comp);
+                let _ = Self::handle_peer_session(&mut enc, state);
             }
         });
     }
@@ -208,12 +216,15 @@ impl MeshNode {
     }
 
     fn handle_peer_session(
-        enc: &mut crate::handshake::EncryptedStream,
-        lww_map: Arc<Mutex<LwwMap<String, String>>>,
-        _or_set: Arc<Mutex<OrSet<String>>>,
-        transfer_states: Arc<Mutex<HashMap<String, TransferState>>>,
-        completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+        enc: &mut EncryptedStream,
+        state: SessionState,
     ) -> Result<(), NodeError> {
+        let SessionState {
+            lww_map,
+            or_set: _or_set,
+            transfer_states,
+            completed_files,
+        } = state;
         while let Ok(plaintext) = enc.recv_encrypted() {
             let msg: NodeMessage = serde_json::from_slice(&plaintext)?;
             match msg {
