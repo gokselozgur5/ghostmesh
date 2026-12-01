@@ -193,3 +193,49 @@ fn build_from_reader_enforces_limit_and_error_paths() {
     let io_err = ChunkManifest::build_from_reader("io.bin", FailingReader, 64, 1024).unwrap_err();
     assert!(matches!(io_err, TransferError::Io(_)));
 }
+
+#[test]
+fn validate_rejects_root_hash_mismatch_and_invalid_chunk_sizes() {
+    let mut bad_root = ChunkManifest::build("a.bin".into(), b"hello world", 4).unwrap();
+    bad_root.root_hash[0] ^= 0xff;
+    assert_eq!(
+        bad_root.validate(u64::MAX),
+        Err(TransferError::RootHashMismatch)
+    );
+
+    let mut bad_chunk_hash = ChunkManifest::build("a.bin".into(), b"hello world", 4).unwrap();
+    bad_chunk_hash.chunks[0].hash[0] ^= 0xff;
+    assert_eq!(
+        bad_chunk_hash.validate(u64::MAX),
+        Err(TransferError::RootHashMismatch)
+    );
+
+    let mut zero_cs_empty = ChunkManifest::build("empty.bin".into(), b"", 16).unwrap();
+    zero_cs_empty.chunk_size = 0;
+    assert!(zero_cs_empty.validate(u64::MAX).is_err());
+
+    let mut zero_cs_nonempty = ChunkManifest::build("a.bin".into(), b"abcd", 4).unwrap();
+    zero_cs_nonempty.chunk_size = 0;
+    assert!(zero_cs_nonempty.validate(u64::MAX).is_err());
+
+    let mut oversized = ChunkManifest::build("a.bin".into(), b"abcd", 4).unwrap();
+    oversized.chunk_size = 3;
+    assert_eq!(
+        oversized.validate(u64::MAX),
+        Err(TransferError::CorruptChunkList)
+    );
+
+    let mut short_non_final = ChunkManifest::build("a.bin".into(), b"abcdef", 4).unwrap();
+    short_non_final.chunk_size = 5;
+    assert_eq!(
+        short_non_final.validate(u64::MAX),
+        Err(TransferError::CorruptChunkList)
+    );
+
+    let mut zero_len = ChunkManifest::build("a.bin".into(), b"abcd", 4).unwrap();
+    zero_len.chunks[0].length = 0;
+    assert_eq!(
+        zero_len.validate(u64::MAX),
+        Err(TransferError::CorruptChunkList)
+    );
+}
