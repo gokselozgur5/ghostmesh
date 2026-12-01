@@ -250,7 +250,7 @@ pub fn run_verify(manifest_path: &str, file_path: &str) {
 }
 
 use ghostmesh_net::discovery::DiscoveryBeacon;
-use ghostmesh_net::node::MeshNode;
+use ghostmesh_net::node::{MeshNode, MAX_TRANSFER_BYTES};
 
 pub fn run_live_demo() {
     let mut rng = OsRng;
@@ -562,9 +562,57 @@ struct SyncReport {
     crdt: SyncState,
 }
 
-fn push_crdt_to_peer(
+fn read_sync_file(
+    root: &Path,
+    manifest: &ChunkManifest,
+    max_bytes: u64,
+) -> Result<Vec<u8>, String> {
+    let too_big = || {
+        format!(
+            "file '{}' exceeds {max_bytes} byte limit",
+            manifest.file_name
+        )
+    };
+    if manifest.total_size > max_bytes {
+        return Err(too_big());
+    }
+    let parts = validate_rel_parts(&manifest.file_name)?;
+    let mut path = root.to_path_buf();
+    for (idx, seg) in parts.iter().enumerate() {
+        path.push(seg);
+        let m = fs::symlink_metadata(&path).map_err(|e| format!("stat {}: {e}", path.display()))?;
+        let ok = if idx + 1 == parts.len() {
+            m.is_file()
+        } else {
+            m.is_dir()
+        };
+        if m.file_type().is_symlink() || !ok {
+            return Err(format!("unsafe path '{}'", path.display()));
+        }
+    }
+    let file = fs::File::open(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let len = file
+        .metadata()
+        .map_err(|e| format!("stat {}: {e}", path.display()))?
+        .len();
+    if len > max_bytes {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("read {}: {e}", path.display()))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(too_big());
+    }
+    Ok(bytes)
+}
+
+fn push_sync_to_peer(
+    dir: &Path,
     peer_addr: SocketAddr,
     node: &MeshNode,
+    manifests: &[ChunkManifest],
     crdt: &SyncState,
 ) -> Result<(), String> {
     node.lww_map.lock().unwrap().merge(crdt.file_hashes.clone());
@@ -572,7 +620,13 @@ fn push_crdt_to_peer(
     node.sync_lww_with(peer_addr)
         .map_err(|e| format!("sync lww: {e}"))?;
     node.sync_or_set_with(peer_addr)
-        .map_err(|e| format!("sync or-set: {e}"))
+        .map_err(|e| format!("sync or-set: {e}"))?;
+    for manifest in manifests {
+        let bytes = read_sync_file(dir, manifest, MAX_TRANSFER_BYTES)?;
+        node.send_file_to(peer_addr, &manifest.file_name, &bytes)
+            .map_err(|e| format!("send '{}': {e}", manifest.file_name))?;
+    }
+    Ok(())
 }
 
 fn resolve_sync_peer_id() -> Result<PeerId, String> {
@@ -598,8 +652,8 @@ pub fn run_sync_with_options(
         .map(|raw| resolve_target_addr("push", raw))
         .transpose()
         .unwrap_or_else(|e| exit_err("sync", e));
-    let manifests = scan_directory(Path::new(dir_str), DEFAULT_CHUNK_SIZE)
-        .unwrap_or_else(|e| exit_err("sync", e));
+    let dir = Path::new(dir_str);
+    let manifests = scan_directory(dir, DEFAULT_CHUNK_SIZE).unwrap_or_else(|e| exit_err("sync", e));
     let node = target
         .map(|_| bind_configured_node("127.0.0.1:0", allow_untrusted))
         .transpose()
@@ -614,7 +668,7 @@ pub fn run_sync_with_options(
         .unwrap_or(0);
     let crdt = SyncState::from_manifests(peer_id, &manifests, now_ms);
     if let (Some(addr), Some(n)) = (target, &node) {
-        push_crdt_to_peer(addr, n, &crdt).unwrap_or_else(|e| exit_err("sync", e));
+        push_sync_to_peer(dir, addr, n, &manifests, &crdt).unwrap_or_else(|e| exit_err("sync", e));
     }
     let total_bytes: u64 = manifests.iter().map(|m| m.total_size).sum();
     if json {
@@ -645,7 +699,7 @@ pub fn run_sync_with_options(
             crdt.active_files.elements().len()
         );
         if let Some(addr) = target {
-            println!("Pushed CRDT state to {addr}");
+            println!("Pushed sync state and files to {addr}");
         }
     }
 }
