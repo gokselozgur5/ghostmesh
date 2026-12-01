@@ -154,3 +154,41 @@ fn cli_init_and_trust_persist_identity() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_cli_sync_and_json() {
+    let dir = std::env::temp_dir().join(format!("ghostmesh_sync_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("nested")).unwrap();
+    std::fs::write(dir.join("nested/alpha.txt"), b"hello sync").unwrap();
+    std::fs::write(dir.join("root.bin"), b"world").unwrap();
+
+    let text = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(["sync", dir.to_str().unwrap()])
+        .output()
+        .expect("run ghostmesh sync");
+    assert!(text.status.success());
+    let stdout = String::from_utf8_lossy(&text.stdout);
+    assert!(stdout.contains("2 file(s), 15 byte(s)"));
+    assert!(stdout.contains("nested/alpha.txt"));
+    assert!(stdout.contains("CRDT state: 2 LWW entry(s), 2 OR-Set active file(s)"));
+
+    let json = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(["sync", dir.to_str().unwrap(), "--json"])
+        .output()
+        .expect("run ghostmesh sync --json");
+    assert!(json.status.success());
+    let val: serde_json::Value = serde_json::from_slice(&json.stdout).expect("valid json");
+    assert_eq!(val["file_count"], 2);
+    assert_eq!(val["total_bytes"], 15);
+    assert_eq!(val["manifests"][0]["file_name"], "nested/alpha.txt");
+    assert_eq!(val["manifests"][1]["file_name"], "root.bin");
+    assert!(val["crdt"]["file_hashes"]["entries"]["nested/alpha.txt"]["value"].is_string());
+
+    let missing = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(["sync", dir.join("missing").to_str().unwrap()])
+        .output()
+        .expect("run ghostmesh sync on missing dir");
+    assert!(!missing.status.success());
+    let _ = std::fs::remove_dir_all(&dir);
+}
