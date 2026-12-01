@@ -114,13 +114,30 @@ impl SyncState {
 /// Default per-file byte limit enforced by [`scan_directory`] (64 MiB).
 pub const MAX_SYNC_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
+/// Recursively scans `root` and builds streaming chunk manifests up to [`MAX_SYNC_FILE_BYTES`] per file.
 pub fn scan_directory(root: &Path, chunk_size: usize) -> Result<Vec<ChunkManifest>, SyncError> {
+    scan_directory_with_limit(root, chunk_size, MAX_SYNC_FILE_BYTES)
+}
+
+/// Recursively scans `root` and builds streaming chunk manifests bounded by `max_file_bytes` per file.
+pub fn scan_directory_with_limit(
+    root: &Path,
+    chunk_size: usize,
+    max_file_bytes: u64,
+) -> Result<Vec<ChunkManifest>, SyncError> {
     if !root.is_dir() {
         return Err(SyncError::NotADirectory(root.to_path_buf()));
     }
     let mut manifests = Vec::new();
     let mut seen = BTreeSet::new();
-    walk(root, root, chunk_size, &mut seen, &mut manifests)?;
+    walk(
+        root,
+        root,
+        chunk_size,
+        max_file_bytes,
+        &mut seen,
+        &mut manifests,
+    )?;
     manifests.sort_by(|a, b| a.file_name.cmp(&b.file_name));
     Ok(manifests)
 }
@@ -129,6 +146,7 @@ fn walk(
     root: &Path,
     dir: &Path,
     chunk: usize,
+    max_file_bytes: u64,
     seen: &mut BTreeSet<String>,
     out: &mut Vec<ChunkManifest>,
 ) -> Result<(), SyncError> {
@@ -140,11 +158,11 @@ fn walk(
         let meta = fs::symlink_metadata(&path)?;
         // symlink_metadata reports false for both is_dir and is_file on symlinks.
         if meta.is_dir() {
-            walk(root, &path, chunk, seen, out)?;
+            walk(root, &path, chunk, max_file_bytes, seen, out)?;
         } else if meta.is_file() {
             let name = normalize_relative_path(root, &path)?;
             let reader = BufReader::new(fs::File::open(&path)?);
-            push_manifest(name, reader, chunk, MAX_SYNC_FILE_BYTES, seen, out)?;
+            push_manifest(name, reader, chunk, max_file_bytes, seen, out)?;
         }
     }
     Ok(())
