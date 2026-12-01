@@ -111,3 +111,45 @@ fn test_discovery_cache_ttl_expiry_and_upsert_refresh() {
     let active = cache.active_peers(11_500);
     assert_eq!(active, vec![refreshed]);
 }
+
+#[test]
+fn test_discovery_cache_bounded_eviction_and_zero_capacity() {
+    let mut cache = DiscoveryCache::new(10_000, 2);
+    let p1 = sample_peer(1, "127.0.0.1:45454", 7001, 100);
+    let p2 = sample_peer(2, "127.0.0.1:45455", 7002, 200);
+    let p3 = sample_peer(3, "127.0.0.1:45456", 7003, 300);
+
+    cache.upsert(p1.clone(), 100);
+    cache.upsert(p2.clone(), 200);
+    cache.upsert(p1.clone(), 250);
+    cache.upsert(p3.clone(), 300);
+
+    let active_ids: Vec<String> = cache
+        .active_peers(300)
+        .into_iter()
+        .map(|p| p.peer_id)
+        .collect();
+    assert_eq!(active_ids.len(), 2);
+    assert!(active_ids.contains(&p1.peer_id));
+    assert!(active_ids.contains(&p3.peer_id));
+    assert!(!active_ids.contains(&p2.peer_id));
+
+    let mut same_ts = DiscoveryCache::new(10_000, 2);
+    same_ts.upsert(p1.clone(), 500);
+    same_ts.upsert(p2, 500);
+    same_ts.upsert(p1.clone(), 500);
+    same_ts.upsert(p3.clone(), 500);
+    let remaining: Vec<String> = same_ts
+        .active_peers(500)
+        .into_iter()
+        .map(|p| p.peer_id)
+        .collect();
+    assert_eq!(remaining.len(), 2);
+    assert!(remaining.contains(&p1.peer_id));
+    assert!(remaining.contains(&p3.peer_id));
+
+    let mut zero_cap = DiscoveryCache::new(10_000, 0);
+    zero_cap.upsert(p1, 100);
+    assert!(zero_cap.is_empty());
+    assert!(zero_cap.active_peers(100).is_empty());
+}
