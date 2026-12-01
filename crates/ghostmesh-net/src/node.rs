@@ -1332,21 +1332,9 @@ impl MeshNode {
         let mut enc = self.connect_peer(peer_addr)?;
         let peer = enc.remote_peer();
         let known = lww_summary(&lock_recover(&self.lww_map));
-        let known_batches = split_lww_digest_batches(&known, MAX_SYNC_BATCH_BYTES)?;
-        let req_total = known_batches.len();
-        for (idx, batch) in known_batches.into_iter().enumerate() {
-            let has_more = idx + 1 < req_total;
-            send_msg(
-                &mut enc,
-                &NodeMessage::SyncLwwRequest {
-                    known: batch,
-                    has_more,
-                },
-            )?;
-            if has_more {
-                expect_ack(&mut enc)?;
-            }
-        }
+        send_lww_digest_batches(&mut enc, &known, None, |known, has_more| {
+            NodeMessage::SyncLwwRequest { known, has_more }
+        })?;
         let mut delta = LwwMap::new();
         let mut pulled_bytes = 0usize;
         loop {
