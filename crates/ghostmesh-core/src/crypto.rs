@@ -98,15 +98,25 @@ impl KeyExchange {
 pub struct SessionCipher {
     key: SessionKey,
     next_nonce: u64,
+    epoch: u64,
 }
 
 impl SessionCipher {
     pub fn new(key: SessionKey) -> Self {
-        Self { key, next_nonce: 0 }
+        Self {
+            key,
+            next_nonce: 0,
+            epoch: 0,
+        }
     }
 
     pub fn next_nonce(&self) -> u64 {
         self.next_nonce
+    }
+
+    /// Returns the current key rotation epoch starting at `0`.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
     }
 
     fn make_nonce(counter: u64) -> Nonce {
