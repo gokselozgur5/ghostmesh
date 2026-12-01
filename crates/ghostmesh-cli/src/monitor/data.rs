@@ -378,4 +378,32 @@ mod tests {
         assert_eq!(st.nodes[0].active_links, 81);
         assert_eq!(st.matrix[0][idx], Some(rtt));
     }
+
+    #[test]
+    fn repro_from_live_node_root_hash_matches_manifest() {
+        let mut rng = OsRng;
+        let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+        let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+        let peer_c = PeerIdentity::generate(&mut rng).peer_id();
+        let raw = vec![0xABu8; 80 * 1024];
+        let manifest = ChunkManifest::build("payload.bin".into(), &raw, 64 * 1024).unwrap();
+        let expected_prefix = blake3::Hash::from(manifest.root_hash).to_hex()[..8].to_string();
+
+        let key = (peer_c, "payload.bin".into());
+        node_a
+            .transfer_states
+            .lock()
+            .unwrap()
+            .insert(key.clone(), TransferState::new(manifest).unwrap());
+        let st_active = MonitorState::from_live_node(&node_a, 1, 1);
+        assert_eq!(st_active.transfers[0].root_hash_prefix, expected_prefix);
+        node_a.transfer_states.lock().unwrap().remove(&key);
+
+        node_b
+            .send_file_to(node_a.local_addr(), "payload.bin", &raw)
+            .unwrap();
+        let st_done = MonitorState::from_live_node(&node_a, 2, 2);
+        assert_eq!(st_done.transfers.len(), 1);
+        assert_eq!(st_done.transfers[0].root_hash_prefix, expected_prefix);
+    }
 }
