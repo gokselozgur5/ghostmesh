@@ -105,6 +105,7 @@ fn test_cli_tui_demo_and_live() {
     assert!(live.status.success());
     let live_out = String::from_utf8_lossy(&live.stdout);
     assert!(live_out.contains("[LIVE]"));
+    assert!(live_out.contains("orset:0") && live_out.contains("rtts:0"));
     assert!(live_out.contains("\x1b[?25h"));
 }
 
