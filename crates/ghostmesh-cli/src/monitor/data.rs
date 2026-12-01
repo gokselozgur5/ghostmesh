@@ -416,4 +416,40 @@ mod tests {
         assert_eq!(st_done.transfers.len(), 1);
         assert_eq!(st_done.transfers[0].root_hash_prefix, expected_prefix);
     }
+
+    #[test]
+    fn from_live_node_preserves_same_name_and_zero_byte_meta() {
+        let mut rng = OsRng;
+        let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+        let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+        let peer_c = PeerIdentity::generate(&mut rng).peer_id();
+        let raw = vec![0xCDu8; 80 * 1024];
+        let man = ChunkManifest::build("shared.bin".into(), &raw, 64 * 1024).unwrap();
+        let zero = ChunkManifest::build("empty.bin".into(), &[], 64 * 1024).unwrap();
+
+        node_b
+            .send_file_to(node_a.local_addr(), "shared.bin", &raw)
+            .unwrap();
+        node_b
+            .send_file_to(node_a.local_addr(), "empty.bin", &[])
+            .unwrap();
+        node_a.transfer_states.lock().unwrap().insert(
+            (peer_c, "shared.bin".into()),
+            TransferState::new(man).unwrap(),
+        );
+
+        let st = MonitorState::from_live_node(&node_a, 3, 3);
+        assert_eq!(st.nodes[0].status, NodeStatus::Syncing);
+        assert_eq!(st.transfers.len(), 3);
+        assert_eq!(st.transfers[0].file_name, "shared.bin");
+        assert_eq!(st.transfers[1].file_name, "empty.bin");
+        assert_eq!(st.transfers[1].total_chunks, 0);
+        assert_eq!(st.transfers[1].percent(), 100);
+        assert_eq!(
+            st.transfers[1].root_hash_prefix,
+            hash_prefix(zero.root_hash)
+        );
+        assert_eq!(st.transfers[2].file_name, "shared.bin");
+        assert!(st.events[0].contains("files:2"));
+    }
 }
