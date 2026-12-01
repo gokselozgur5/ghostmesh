@@ -313,7 +313,7 @@ mod tests {
             .transfer_states
             .lock()
             .unwrap()
-            .insert("part.bin".into(), xfer);
+            .insert((node_b.peer_id(), "part.bin".into()), xfer);
 
         let st = MonitorState::from_live_node(&node_a, 3, 5);
         assert_eq!(st.nodes[0].status, NodeStatus::Syncing);

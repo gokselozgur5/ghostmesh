@@ -87,7 +87,7 @@ impl Drop for PeerSlotGuard {
 struct SessionState {
     lww_map: Arc<Mutex<LwwMap<String, String>>>,
     or_set: Arc<Mutex<OrSet<String>>>,
-    transfer_states: Arc<Mutex<HashMap<String, TransferState>>>,
+    transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
     completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     peer_digests: Arc<Mutex<PeerDigests>>,
 }
@@ -141,7 +141,7 @@ pub struct MeshNode {
     pub lww_map: Arc<Mutex<LwwMap<String, String>>>,
     pub or_set: Arc<Mutex<OrSet<String>>>,
     pub peer_lww_digests: Arc<Mutex<PeerDigests>>,
-    pub transfer_states: Arc<Mutex<HashMap<String, TransferState>>>,
+    pub transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
     pub completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     pub peer_rtts: Arc<Mutex<HashMap<PeerId, u64>>>,
     trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
@@ -290,23 +290,26 @@ impl MeshNode {
     }
 
     fn on_chunk(
+        peer: PeerId,
         name: &str,
         idx: usize,
         data: &[u8],
-        xfer: &Arc<Mutex<HashMap<String, TransferState>>>,
+        xfer: &Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
         comp: &Arc<Mutex<HashMap<String, Vec<u8>>>>,
     ) -> Result<(), NodeError> {
+        let key = (peer, name.to_string());
         let mut states = xfer.lock().unwrap();
-        if let Some(state) = states.get_mut(name) {
-            if state.is_chunk_received(idx) {
-                return Ok(());
-            }
-            state.verify_and_store_chunk(idx, data)?;
-            if state.is_complete() {
-                let bytes = state.reassemble()?;
-                comp.lock().unwrap().insert(name.to_string(), bytes);
-                states.remove(name);
-            }
+        let Some(state) = states.get_mut(&key) else {
+            return Err(NodeError::Protocol(format!("unknown transfer: {name}")));
+        };
+        if state.is_chunk_received(idx) {
+            return Ok(());
+        }
+        state.verify_and_store_chunk(idx, data)?;
+        if state.is_complete() {
+            let bytes = state.reassemble()?;
+            comp.lock().unwrap().insert(name.to_string(), bytes);
+            states.remove(&key);
         }
         Ok(())
     }
@@ -354,11 +357,12 @@ impl MeshNode {
                         completed_files.lock().unwrap().insert(name, Vec::new());
                         enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
                     } else {
+                        let key = (remote_peer, name);
                         let mut states = transfer_states.lock().unwrap();
-                        if states.len() >= MAX_ACTIVE_TRANSFERS && !states.contains_key(&name) {
+                        if states.len() >= MAX_ACTIVE_TRANSFERS && !states.contains_key(&key) {
                             return Err(NodeError::TransferCapacityReached);
                         }
-                        states.insert(name, TransferState::new(manifest)?);
+                        states.insert(key, TransferState::new(manifest)?);
                         enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
                     }
                 }
@@ -368,6 +372,7 @@ impl MeshNode {
                     data,
                 } => {
                     Self::on_chunk(
+                        remote_peer,
                         &file_name,
                         chunk_index,
                         &data,
