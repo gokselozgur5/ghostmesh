@@ -8,7 +8,9 @@ use ghostmesh_core::{
 };
 use rand_core::OsRng;
 use std::fs;
-use std::path::Path;
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub fn print_usage() {
     println!("ghostmesh CLI");
@@ -257,6 +259,39 @@ fn bind_configured_node(bind_addr: &str, allow_untrusted: bool) -> Result<MeshNo
     MeshNode::bind_with_trusted(identity, bind_addr, trusted).map_err(|e| format!("bind: {e}"))
 }
 
+fn prepare_out_dir(dir: &Path) -> Result<PathBuf, String> {
+    match fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+            return Err(format!("invalid out-dir '{}'", dir.display()));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            fs::create_dir_all(dir).map_err(|e| format!("create out-dir: {e}"))?;
+        }
+        Err(e) => return Err(format!("inspect out-dir: {e}")),
+        Ok(_) => {}
+    }
+    fs::canonicalize(dir).map_err(|e| format!("canonicalize out-dir: {e}"))
+}
+
+fn write_atomic_file(dir: &Path, dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!(".ghostmesh.tmp.{}.{n}", std::process::id()));
+    let res = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| f.write_all(bytes).and_then(|_| f.sync_all()));
+    if let Err(e) = res {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write {}: {e}", dest.display()));
+    }
+    fs::rename(&tmp, dest).map_err(|e| {
+        let _ = fs::remove_file(&tmp);
+        format!("rename {}: {e}", dest.display())
+    })
+}
+
 pub fn run_listen(addr_str: &str, allow_untrusted: bool) {
     run_listen_with_options(addr_str, allow_untrusted, None, None);
 }
@@ -264,15 +299,54 @@ pub fn run_listen(addr_str: &str, allow_untrusted: bool) {
 pub fn run_listen_with_options(
     addr_str: &str,
     allow_untrusted: bool,
-    _out_dir: Option<&Path>,
+    out_dir: Option<&Path>,
     _announce_addr: Option<&str>,
 ) {
+    let out_root = out_dir
+        .map(prepare_out_dir)
+        .transpose()
+        .unwrap_or_else(|e| exit_err("listen", e));
     let node =
         bind_configured_node(addr_str, allow_untrusted).unwrap_or_else(|e| exit_err("listen", e));
     println!("Listening on {}", node.local_addr());
     println!("Node PeerId: {}", node.peer_id());
     println!("Node is active. Waiting for incoming connections...");
+    if let Some(root) = out_root {
+        loop {
+            flush_completed_files(&node, &root);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+    }
     std::thread::park();
+}
+
+fn flush_completed_files(node: &MeshNode, out_root: &Path) {
+    let pending: Vec<(String, Vec<u8>)> = node.completed_files.lock().unwrap().drain().collect();
+    for (name, bytes) in pending {
+        if let Err(e) = persist_out_file(out_root, &name, &bytes) {
+            eprintln!("listen out-dir skipped '{name}': {e}");
+        }
+    }
+}
+
+fn persist_out_file(root: &Path, rel: &str, bytes: &[u8]) -> Result<PathBuf, String> {
+    let mut comps = Path::new(rel).components();
+    let ok = matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none();
+    if !ok || rel.contains(['\0', '\\', '/']) {
+        return Err(format!("invalid relative path '{rel}'"));
+    }
+    let dest = root.join(rel);
+    match fs::symlink_metadata(&dest) {
+        Ok(m) if m.file_type().is_symlink() || m.is_dir() => {
+            return Err(format!("unsafe target path '{}'", dest.display()));
+        }
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            return Err(format!("inspect target: {e}"));
+        }
+        _ => {}
+    }
+    write_atomic_file(root, &dest, bytes)?;
+    Ok(dest)
 }
 
 fn send_file(
