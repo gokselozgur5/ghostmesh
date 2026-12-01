@@ -1093,4 +1093,49 @@ mod tests {
         }
         assert!(first_ok && second_ok, "accept loop exited on poisoned lock");
     }
+
+    #[test]
+    fn accept_loop_continues_on_transient_errors_and_breaks_on_fatal() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _c1 = TcpStream::connect(addr).unwrap();
+        let (s1, _) = listener.accept().unwrap();
+        let _c2 = TcpStream::connect(addr).unwrap();
+        let (s2, _) = listener.accept().unwrap();
+
+        let mut events = VecDeque::from([
+            Err(io::Error::from(io::ErrorKind::Interrupted)),
+            Err(io::Error::from(io::ErrorKind::ConnectionAborted)),
+            Err(io::Error::from(io::ErrorKind::ConnectionReset)),
+            Err(io::Error::from(io::ErrorKind::TimedOut)),
+            Err(io::Error::from(io::ErrorKind::ResourceBusy)),
+            Err(io::Error::from(io::ErrorKind::OutOfMemory)),
+            #[cfg(unix)]
+            Err(io::Error::from_raw_os_error(24)),
+            Err(io::Error::from(io::ErrorKind::WouldBlock)),
+            Ok(s1),
+            Err(io::Error::from(io::ErrorKind::InvalidInput)),
+            Ok(s2),
+        ]);
+        let shutdown = AtomicBool::new(false);
+        let active_peers = Arc::new(AtomicUsize::new(0));
+        let workers = Arc::new(Mutex::new(HashMap::new()));
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let acc_bg = Arc::clone(&accepted);
+        MeshNode::accept_loop_with(
+            &shutdown,
+            &active_peers,
+            &workers,
+            || events.pop_front().unwrap(),
+            move |_stream, guard| {
+                acc_bg.fetch_add(1, Ordering::SeqCst);
+                std::thread::spawn(move || drop(guard))
+            },
+        );
+        let entries: Vec<_> = workers.lock().unwrap().drain().collect();
+        for (_, (_, h)) in entries {
+            let _ = h.join();
+        }
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    }
 }
