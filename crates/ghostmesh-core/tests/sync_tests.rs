@@ -1,5 +1,6 @@
 use ghostmesh_core::{
-    scan_directory, ChunkManifest, HlcTimestamp, PeerId, SyncError, SyncState, DEFAULT_CHUNK_SIZE,
+    scan_directory, sync::scan_directory_with_limit, ChunkManifest, HlcTimestamp, PeerId,
+    SyncError, SyncState, TransferError, DEFAULT_CHUNK_SIZE,
 };
 use std::fs;
 use std::path::PathBuf;
@@ -181,6 +182,48 @@ fn scan_directory_rejects_non_utf8_filenames() {
     assert!(matches!(
         scan_directory(&dir, DEFAULT_CHUNK_SIZE),
         Err(SyncError::NonUtf8Path(_))
+    ));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scan_directory_streams_manifests_with_build_parity() {
+    let dir = temp_root("stream_parity");
+    fs::create_dir_all(dir.join("sub")).unwrap();
+    let multi: Vec<u8> = (0..70_000).map(|i| (i % 251) as u8).collect();
+    let files: &[(&str, &[u8])] = &[
+        ("empty.bin", b""),
+        ("small.txt", b"stream"),
+        ("sub/multi.bin", &multi),
+    ];
+    for &(rel, data) in files {
+        fs::write(dir.join(rel), data).unwrap();
+    }
+    let expected: Vec<_> = files
+        .iter()
+        .map(|&(rel, data)| ChunkManifest::build(rel.into(), data, DEFAULT_CHUNK_SIZE).unwrap())
+        .collect();
+    assert_eq!(scan_directory(&dir, DEFAULT_CHUNK_SIZE).unwrap(), expected);
+    assert_eq!(
+        scan_directory_with_limit(&dir, DEFAULT_CHUNK_SIZE, multi.len() as u64).unwrap(),
+        expected
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn scan_directory_with_limit_rejects_oversized_files() {
+    let dir = temp_root("limit_reject");
+    fs::write(dir.join("empty.bin"), b"").unwrap();
+    assert_eq!(scan_directory_with_limit(&dir, 64, 0).unwrap().len(), 1);
+    fs::write(dir.join("exact.bin"), [0xAA; 16]).unwrap();
+    assert_eq!(scan_directory_with_limit(&dir, 8, 16).unwrap().len(), 2);
+
+    fs::write(dir.join("too_big.bin"), [0xBB; 17]).unwrap();
+    let err = scan_directory_with_limit(&dir, 8, 16).unwrap_err();
+    assert!(matches!(
+        err,
+        SyncError::Transfer(TransferError::SizeExceedsLimit(17, 16))
     ));
     let _ = fs::remove_dir_all(&dir);
 }
