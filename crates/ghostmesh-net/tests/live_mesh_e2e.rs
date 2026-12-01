@@ -600,29 +600,13 @@ fn test_oversized_lww_digest_request_paginates_and_guards_continuation() {
     let pad = "k".repeat(1024);
     for i in 0..2400 {
         let ts = HlcTimestamp::new(100 + i, 0, node_a.peer_id());
-        node_a
-            .lww_map
-            .lock()
-            .unwrap()
-            .set(format!("{i:04}_{pad}"), "v".into(), ts);
+        node_a.set_lww(format!("{i:04}_{pad}"), "v".into(), ts);
     }
     let ts_b = HlcTimestamp::new(5000, 0, node_b.peer_id());
-    node_b
-        .lww_map
-        .lock()
-        .unwrap()
-        .set("fresh_b".into(), "ok".into(), ts_b);
+    node_b.set_lww("fresh_b".into(), "ok".into(), ts_b);
     node_a.sync_lww_with(node_b.local_addr()).unwrap();
-    assert_eq!(
-        node_a
-            .lww_map
-            .lock()
-            .unwrap()
-            .get(&"fresh_b".to_string())
-            .map(String::as_str),
-        Some("ok")
-    );
-    assert_eq!(node_b.lww_map.lock().unwrap().entries().len(), 2401);
+    assert_eq!(node_a.get_lww("fresh_b").as_deref(), Some("ok"));
+    assert_eq!(node_b.lww_snapshot().entries().len(), 2401);
 
     let probe = PeerIdentity::generate(&mut rng);
     for first in [
@@ -851,7 +835,7 @@ fn test_repro_unbounded_rtts_digests_and_orset() {
         node.ping_peer(addr).unwrap();
     }
     srv.join().unwrap();
-    assert!(node.peer_rtts.lock().unwrap().len() <= 256);
+    assert!(node.peer_rtt_snapshots().len() <= 256);
 
     let rogue = PeerIdentity::generate(&mut rng);
     let pid = rogue.peer_id();
@@ -870,7 +854,7 @@ fn test_repro_unbounded_rtts_digests_and_orset() {
     enc.send_encrypted(&serde_json::to_vec(&req).unwrap())
         .unwrap();
     let _ = enc.recv_encrypted().unwrap();
-    assert!(!node.peer_lww_digests.lock().unwrap().contains_key(&pid));
+    assert!(node.peer_digest_snapshot(pid).is_none());
 
     let mut big_or = OrSet::new(pid);
     for i in 0..2049 {
@@ -880,7 +864,7 @@ fn test_repro_unbounded_rtts_digests_and_orset() {
     enc.send_encrypted(&serde_json::to_vec(&resp).unwrap())
         .unwrap();
     assert!(enc.recv_encrypted().is_err());
-    assert_eq!(node.or_set.lock().unwrap().record_count(), 0);
+    assert_eq!(node.or_set_snapshot().record_count(), 0);
 }
 
 #[test]
