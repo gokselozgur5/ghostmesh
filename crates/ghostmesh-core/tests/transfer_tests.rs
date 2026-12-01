@@ -337,3 +337,24 @@ fn disk_transfer_state_detects_incomplete_tamper_and_root_mismatch() {
     ));
     let _ = fs::remove_file(&path);
 }
+
+#[test]
+fn disk_transfer_state_zero_byte_and_large_streaming_parity() {
+    let empty_m = ChunkManifest::build("empty.bin".into(), b"", 64).unwrap();
+    let mut empty_s = DiskTransferState::new(empty_m.clone(), Cursor::new(Vec::new())).unwrap();
+    assert!(empty_s.is_complete());
+    assert_eq!(empty_s.finalize_and_verify().unwrap(), empty_m.root_hash);
+    assert!(empty_s.into_sink().into_inner().is_empty());
+
+    let payload: Vec<u8> = (0..(150 * 1024)).map(|i| (i % 251) as u8).collect();
+    let manifest = ChunkManifest::build("big.bin".into(), &payload, 96 * 1024).unwrap();
+    let mut state = DiskTransferState::new(manifest.clone(), Cursor::new(Vec::new())).unwrap();
+    for c in manifest.chunks.iter().rev() {
+        let end = c.offset as usize + c.length;
+        state
+            .verify_and_store_chunk(c.index, &payload[c.offset as usize..end])
+            .unwrap();
+    }
+    assert_eq!(state.finalize_and_verify().unwrap(), manifest.root_hash);
+    assert_eq!(state.into_sink().into_inner(), payload);
+}
