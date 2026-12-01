@@ -20,7 +20,7 @@ pub fn print_usage() {
     println!("  pack <file>                  Create BLAKE3 chunked manifest for file");
     println!("  verify <manifest> <source>   Verify file integrity against manifest");
     println!("  live-demo                    Run live encrypted 2-node CRDT + file transfer demo");
-    println!("  listen <addr> [--allow-untrusted]               Listen as a live mesh node");
+    println!("  listen <addr> [--allow-untrusted] [--out-dir <dir>] [--announce <addr>]");
     println!("  send <addr> <file> [--allow-untrusted]          Send file over encrypted link");
     println!("  tui [--demo] [--ticks N]     Launch live mesh TUI (alias: monitor)");
     println!("  discover [--timeout-ms N] [--json]  Discover LAN peers via UDP beacons");
@@ -258,6 +258,15 @@ fn bind_configured_node(bind_addr: &str, allow_untrusted: bool) -> Result<MeshNo
 }
 
 pub fn run_listen(addr_str: &str, allow_untrusted: bool) {
+    run_listen_with_options(addr_str, allow_untrusted, None, None);
+}
+
+pub fn run_listen_with_options(
+    addr_str: &str,
+    allow_untrusted: bool,
+    _out_dir: Option<&Path>,
+    _announce_addr: Option<&str>,
+) {
     let node =
         bind_configured_node(addr_str, allow_untrusted).unwrap_or_else(|e| exit_err("listen", e));
     println!("Listening on {}", node.local_addr());
