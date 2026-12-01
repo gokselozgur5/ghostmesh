@@ -1,6 +1,6 @@
 use ghostmesh_core::transfer::{ChunkManifest, DiskTransferState, TransferError, TransferState};
 use std::fs;
-use std::io::{self, Cursor, Read};
+use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 
 #[test]
@@ -292,4 +292,48 @@ fn disk_transfer_state_rejects_corrupt_and_out_of_bounds_chunks() {
         Err(TransferError::IndexOutOfBounds(9, 3))
     );
     assert_eq!(state.sink().get_ref().as_slice(), slice0);
+}
+
+#[test]
+fn disk_transfer_state_detects_incomplete_tamper_and_root_mismatch() {
+    let raw = b"Verification catches incomplete, tampered, and bad root!";
+    let manifest = ChunkManifest::build("verify.bin".into(), raw, 16).unwrap();
+    let path = temp_sink_path("tamper");
+    let _ = fs::remove_file(&path);
+    let mut state = DiskTransferState::create(manifest.clone(), &path).unwrap();
+    for c in &manifest.chunks[..manifest.chunks.len() - 1] {
+        state
+            .verify_and_store_chunk(
+                c.index,
+                &raw[c.offset as usize..c.offset as usize + c.length],
+            )
+            .unwrap();
+    }
+    assert_eq!(
+        state.finalize_and_verify(),
+        Err(TransferError::IncompleteTransfer(1))
+    );
+    let last = manifest.chunks.last().unwrap();
+    state
+        .verify_and_store_chunk(last.index, &raw[last.offset as usize..])
+        .unwrap();
+    state.manifest.root_hash[0] ^= 0xff;
+    assert_eq!(
+        state.finalize_and_verify(),
+        Err(TransferError::RootHashMismatch)
+    );
+    state.manifest.root_hash = manifest.root_hash;
+    let mut f = fs::OpenOptions::new().write(true).open(&path).unwrap();
+    f.seek(SeekFrom::Start(20)).unwrap();
+    f.write_all(&[raw[20] ^ 0xff]).unwrap();
+    assert_eq!(
+        state.finalize_and_verify(),
+        Err(TransferError::ChunkHashMismatch(1))
+    );
+    f.set_len(raw.len() as u64 + 1).unwrap();
+    assert!(matches!(
+        state.finalize_and_verify(),
+        Err(TransferError::Io(_))
+    ));
+    let _ = fs::remove_file(&path);
 }
