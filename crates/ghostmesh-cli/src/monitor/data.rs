@@ -357,4 +357,25 @@ mod tests {
         assert!(st.nodes.len() <= 64);
         assert!(st.matrix.len() <= 64 && st.matrix.iter().all(|r| r.len() <= 64));
     }
+
+    #[test]
+    fn from_live_node_prioritizes_probed_peers_within_cap() {
+        let mut rng = OsRng;
+        let node = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+        let peer = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+        let rtt = node.ping_peer(peer.local_addr()).unwrap() as u32;
+        for i in 0..80 {
+            node.or_set.lock().unwrap().insert(format!("0000_{i:03}"));
+        }
+        let st = MonitorState::from_live_node(&node, 2, 10);
+        let idx = st
+            .nodes
+            .iter()
+            .position(|n| n.id == peer.peer_id().to_hex())
+            .unwrap();
+        assert_eq!(st.nodes.len(), MAX_MONITOR_NODES);
+        assert_eq!(st.matrix.len(), MAX_MONITOR_NODES);
+        assert_eq!(st.nodes[0].active_links, 81);
+        assert_eq!(st.matrix[0][idx], Some(rtt));
+    }
 }
