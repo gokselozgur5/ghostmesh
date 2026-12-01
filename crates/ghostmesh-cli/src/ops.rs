@@ -3,12 +3,12 @@ use ghostmesh_core::{
     crypto::KeyExchange,
     identity::{PeerId, PeerIdentity},
     scan_directory,
-    transfer::{ChunkManifest, TransferState},
+    transfer::{ChunkInfo, ChunkManifest, TransferError},
     SyncState, DEFAULT_CHUNK_SIZE,
 };
 use rand_core::OsRng;
 use std::fs;
-use std::io::{BufReader, Write};
+use std::io::{BufReader, Read, Write};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -161,37 +161,86 @@ pub fn run_pack(path_str: &str) {
     println!("{json}");
 }
 
-fn verify_file(manifest_path: &Path, file_path: &Path) -> Result<String, String> {
-    let raw = fs::read_to_string(manifest_path).map_err(|e| format!("read manifest: {e}"))?;
-    let manifest: ChunkManifest =
-        serde_json::from_str(&raw).map_err(|e| format!("parse manifest: {e}"))?;
-    manifest
-        .validate(64 * 1024 * 1024)
-        .map_err(|e| format!("invalid manifest: {e}"))?;
-    let data = fs::read(file_path).map_err(|e| format!("read data: {e}"))?;
-    if data.len() as u64 != manifest.total_size {
+fn verify_chunk(
+    reader: &mut impl Read,
+    chunk: &ChunkInfo,
+    buf: &mut [u8],
+    read: &mut u64,
+    total_size: u64,
+) -> Result<[u8; 32], String> {
+    let (mut hasher, mut rem) = (blake3::Hasher::new(), chunk.length);
+    while rem > 0 {
+        let take = rem.min(buf.len());
+        match reader.read(&mut buf[..take]) {
+            Ok(0) => return Err(format!("size mismatch: {read} != {total_size}")),
+            Ok(n) => {
+                *read += n as u64;
+                hasher.update(&buf[..n]);
+                rem -= n;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("read data: {e}")),
+        }
+    }
+    let hash = *hasher.finalize().as_bytes();
+    if hash != chunk.hash {
         return Err(format!(
-            "size mismatch: {} != {}",
-            data.len(),
-            manifest.total_size
+            "chunk {} verification: {}",
+            chunk.index,
+            TransferError::ChunkHashMismatch(chunk.index)
         ));
     }
-    let mut state =
-        TransferState::new(manifest.clone()).map_err(|e| format!("init transfer state: {e}"))?;
-    for chunk in &manifest.chunks {
-        let start = usize::try_from(chunk.offset).map_err(|_| "chunk offset overflow")?;
-        let end = start
-            .checked_add(chunk.length)
-            .ok_or("chunk range overflow")?;
-        let slice = data.get(start..end).ok_or("chunk slice out of bounds")?;
-        state
-            .verify_and_store_chunk(chunk.index, slice)
-            .map_err(|e| format!("chunk {} verification: {e}", chunk.index))?;
+    Ok(hash)
+}
+
+fn ensure_eof(reader: &mut impl Read, total_size: u64) -> Result<(), String> {
+    let mut byte = [0u8; 1];
+    loop {
+        match reader.read(&mut byte) {
+            Ok(0) => return Ok(()),
+            Ok(_) => return Err(format!("size mismatch: extra bytes beyond {total_size}")),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("read data: {e}")),
+        }
     }
-    if !state.is_complete() || state.reassemble().map_err(|e| format!("reassemble: {e}"))? != data {
-        return Err("reassembled data mismatch".to_string());
+}
+
+fn verify_reader(manifest: &ChunkManifest, mut reader: impl Read) -> Result<String, String> {
+    manifest
+        .validate(u64::MAX)
+        .map_err(|e| format!("invalid manifest: {e}"))?;
+    let mut buf = vec![0u8; DEFAULT_CHUNK_SIZE];
+    let mut root = blake3::Hasher::new();
+    let mut total = 0u64;
+    for chunk in &manifest.chunks {
+        let hash = verify_chunk(
+            &mut reader,
+            chunk,
+            &mut buf,
+            &mut total,
+            manifest.total_size,
+        )?;
+        root.update(&hash);
+    }
+    ensure_eof(&mut reader, manifest.total_size)?;
+    if total != manifest.total_size {
+        return Err(format!("size mismatch: {total} != {}", manifest.total_size));
+    }
+    if *root.finalize().as_bytes() != manifest.root_hash {
+        return Err(format!(
+            "root hash verification: {}",
+            TransferError::RootHashMismatch
+        ));
     }
     Ok(blake3::Hash::from(manifest.root_hash).to_hex().to_string())
+}
+
+fn verify_file(manifest_path: &Path, file_path: &Path) -> Result<String, String> {
+    let mf = fs::File::open(manifest_path).map_err(|e| format!("read manifest: {e}"))?;
+    let manifest: ChunkManifest = serde_json::from_reader(BufReader::new(mf))
+        .map_err(|e| format!("{} manifest: {e}", if e.is_io() { "read" } else { "parse" }))?;
+    let src = fs::File::open(file_path).map_err(|e| format!("read data: {e}"))?;
+    verify_reader(&manifest, BufReader::new(src))
 }
 
 pub fn run_verify(manifest_path: &str, file_path: &str) {
