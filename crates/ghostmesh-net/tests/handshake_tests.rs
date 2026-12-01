@@ -272,3 +272,44 @@ fn test_client_handshake_rejects_tampered_transcript() {
         Err(HandshakeError::InvalidSignature)
     ));
 }
+
+#[test]
+fn test_server_handshake_rejects_tampered_transcript() {
+    let mut rng = rand_core::OsRng;
+    let alice = PeerIdentity::generate(&mut rng);
+    let bob = PeerIdentity::generate(&mut rng);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let srv = thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        server_handshake(s, &bob, &mut rand_core::OsRng)
+    });
+    let mut stream = TcpStream::connect(addr).unwrap();
+    let kx = ghostmesh_core::KeyExchange::new(&mut rng);
+    let cli_hello = HandshakeHello::new(&alice, kx.public_key(), INITIATOR_ROLE);
+    ghostmesh_net::wire::write_frame(&mut stream, &serde_json::to_vec(&cli_hello).unwrap())
+        .unwrap();
+
+    let srv_hello: HandshakeHello =
+        serde_json::from_slice(&ghostmesh_net::wire::read_frame(&mut stream).unwrap()).unwrap();
+    let mut transcript = handshake_transcript(&cli_hello, &srv_hello);
+    let srv_kx = srv_hello.verify_server(&transcript).unwrap();
+    transcript[0] ^= 0xff;
+
+    let (mut tx, _) = kx
+        .derive_session_keys_with_transcript(&srv_kx, true, &transcript)
+        .unwrap();
+    let (nonce, ct) = tx.encrypt(b"ghostmesh-handshake-finish-v1").unwrap();
+    let mut finish = Vec::with_capacity(8 + ct.len());
+    finish.extend_from_slice(&nonce.to_be_bytes());
+    finish.extend_from_slice(&ct);
+    ghostmesh_net::wire::write_frame(&mut stream, &finish).unwrap();
+
+    assert!(matches!(
+        srv.join().unwrap(),
+        Err(HandshakeError::Crypto(
+            ghostmesh_core::CryptoError::DecryptionFailed
+        ))
+    ));
+}
