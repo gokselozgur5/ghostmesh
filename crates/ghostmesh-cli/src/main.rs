@@ -75,13 +75,23 @@ fn run_tui_cmd(args: &[String]) {
     }
 }
 
+fn parse_u64_flag(args: &[String], idx: &mut usize, usage: &str) -> u64 {
+    *idx += 1;
+    let raw = args.get(*idx).unwrap_or_else(|| usage_exit(usage));
+    raw.parse::<u64>().unwrap_or_else(|_| usage_exit(usage))
+}
+
 fn run_discover_cmd(args: &[String]) {
-    let json = args.iter().any(|a| a == "--json");
-    let timeout_ms = args
-        .windows(2)
-        .find(|w| w[0] == "--timeout-ms")
-        .and_then(|w| w[1].parse::<u64>().ok())
-        .unwrap_or(1500);
+    const USAGE: &str = "ghostmesh discover [--timeout-ms N] [--json]";
+    let (mut json, mut timeout_ms, mut i) = (false, 1500, 0);
+    while i < args.len() {
+        match args[i].as_str() {
+            "--json" => json = true,
+            "--timeout-ms" => timeout_ms = parse_u64_flag(args, &mut i, USAGE),
+            _ => usage_exit(USAGE),
+        }
+        i += 1;
+    }
     discover::run_discover(timeout_ms, json);
 }
 
