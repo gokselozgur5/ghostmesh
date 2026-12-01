@@ -986,3 +986,50 @@ fn test_repro_oversized_sync_lww_response_rejected() {
         (0..rounds).all(|_| enc.send_encrypted(&batch).is_ok() && enc.recv_encrypted().is_ok());
     assert!(!ok && node.lww_snapshot().get(&"f".into()).is_none());
 }
+
+#[test]
+fn test_repro_client_lww_pull_cap_and_restart_divergence() {
+    let mut rng = rand_core::OsRng;
+    let node = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let (srv_id, listener) = (
+        PeerIdentity::generate(&mut rng),
+        TcpListener::bind("127.0.0.1:0").unwrap(),
+    );
+    let addr = listener.local_addr().unwrap();
+    let mut big = LwwMap::new();
+    let ts = HlcTimestamp::new(1, 0, srv_id.peer_id());
+    for i in 0..4097 {
+        big.set(format!("k{i}"), "1".into(), ts);
+    }
+    let h = std::thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        let mut s_enc = server_handshake(s, &srv_id, &mut rand_core::OsRng).unwrap();
+        let _ = s_enc.recv_encrypted().unwrap();
+        let resp = NodeMessage::SyncLwwResponse {
+            delta: big,
+            has_more: false,
+        };
+        s_enc
+            .send_encrypted(&serde_json::to_vec(&resp).unwrap())
+            .unwrap();
+    });
+    assert!(matches!(
+        node.sync_lww_with(addr),
+        Err(NodeError::Protocol(_))
+    ));
+    h.join().unwrap();
+    assert!(node.lww_snapshot().entries().is_empty());
+
+    let id_b = PeerIdentity::generate(&mut rng);
+    let seed_b = id_b.seed_bytes();
+    let b1 = MeshNode::bind(id_b, "127.0.0.1:0").unwrap();
+    node.set_lww("k1".into(), "v1".into(), ts);
+    node.sync_lww_with(b1.local_addr()).unwrap();
+    assert_eq!(b1.get_lww("k1").as_deref(), Some("v1"));
+    b1.shutdown();
+    drop(b1);
+
+    let b2 = MeshNode::bind(PeerIdentity::from_seed(&seed_b), "127.0.0.1:0").unwrap();
+    node.sync_lww_with(b2.local_addr()).unwrap();
+    assert_eq!(b2.get_lww("k1").as_deref(), Some("v1"));
+}
