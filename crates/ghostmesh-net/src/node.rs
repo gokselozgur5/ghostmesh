@@ -642,3 +642,30 @@ impl Drop for MeshNode {
         self.shutdown();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn store_completed_enforces_fifo_byte_and_count_limits() {
+        let map = Mutex::new(HashMap::new());
+        let order = Mutex::new(VecDeque::new());
+        let put = |n: &str, v: &[u8]| {
+            store_completed_with_limits(&map, &order, n.into(), v.to_vec(), (4, 8));
+        };
+        put("a", b"1111");
+        put("b", b"2222");
+        put("a", b"3333");
+        put("c", b"4444");
+        let guard = map.lock().unwrap();
+        assert_eq!(guard.len(), 2);
+        assert!(!guard.contains_key("b"));
+        assert_eq!(guard.get("a").unwrap(), b"3333");
+        assert_eq!(guard.get("c").unwrap(), b"4444");
+        drop(guard);
+        put("huge", &[9u8; 9]);
+        assert!(!map.lock().unwrap().contains_key("huge"));
+        assert_eq!(map.lock().unwrap().len(), 2);
+    }
+}
