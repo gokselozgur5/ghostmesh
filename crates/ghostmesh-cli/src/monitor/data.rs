@@ -267,7 +267,9 @@ pub fn advance_simulation(state: &mut MonitorState) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::monitor::render::render_frame;
     use ghostmesh_core::identity::PeerIdentity;
+    use ghostmesh_core::transfer::{ChunkManifest, TransferState};
     use rand_core::OsRng;
 
     #[test]
@@ -293,5 +295,34 @@ mod tests {
         assert_eq!(st.matrix[b_idx][0], Some(rtt));
         assert_eq!(st.matrix[0][d_idx], None);
         assert!(st.events[0].contains("orset:1") && st.events[0].contains("rtts:1"));
+    }
+
+    #[test]
+    fn from_live_node_feeds_transfer_bars() {
+        let mut rng = OsRng;
+        let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+        let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+        node_b
+            .send_file_to(node_a.local_addr(), "done.bin", &[7u8; 1024])
+            .unwrap();
+        let raw = vec![3u8; 80 * 1024];
+        let manifest = ChunkManifest::build("part.bin".into(), &raw, 64 * 1024).unwrap();
+        let mut xfer = TransferState::new(manifest).unwrap();
+        xfer.verify_and_store_chunk(0, &raw[..64 * 1024]).unwrap();
+        node_a
+            .transfer_states
+            .lock()
+            .unwrap()
+            .insert("part.bin".into(), xfer);
+
+        let st = MonitorState::from_live_node(&node_a, 3, 5);
+        assert_eq!(st.nodes[0].status, NodeStatus::Syncing);
+        assert_eq!(st.transfers.len(), 2);
+        assert_eq!(st.transfers[0].file_name, "part.bin");
+        assert_eq!(st.transfers[0].percent(), 50);
+        assert_eq!(st.transfers[1].file_name, "done.bin");
+        assert_eq!(st.transfers[1].percent(), 100);
+        let frame = render_frame(&st, 100);
+        assert!(frame.contains("part.bin") && frame.contains("done.bin"));
     }
 }
