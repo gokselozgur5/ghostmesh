@@ -231,3 +231,30 @@ fn test_set_trusted_peers_updates_allowlist_dynamically() {
     node_a.set_trusted_peers(None);
     assert!(node_a.trusted_peers().is_none());
 }
+
+#[test]
+fn test_ping_peer_measures_rtt_and_enforces_allowlist() {
+    let mut rng = rand_core::OsRng;
+    let id_a = PeerIdentity::generate(&mut rng);
+    let id_b = PeerIdentity::generate(&mut rng);
+    let (pid_a, pid_b) = (id_a.peer_id(), id_b.peer_id());
+    let node_a =
+        MeshNode::bind_with_trusted(id_a, "127.0.0.1:0", Some(HashSet::from([pid_b]))).unwrap();
+    let node_b =
+        MeshNode::bind_with_trusted(id_b, "127.0.0.1:0", Some(HashSet::from([pid_a]))).unwrap();
+    let eve = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+
+    let rtt_ab = node_a.ping_peer(node_b.local_addr()).unwrap();
+    let rtt_ba = node_b.ping_peer(node_a.local_addr()).unwrap();
+    assert!(rtt_ab < 5000 && rtt_ba < 5000);
+    assert_eq!(node_a.peer_rtts.lock().unwrap().get(&pid_b), Some(&rtt_ab));
+    assert_eq!(node_b.peer_rtts.lock().unwrap().get(&pid_a), Some(&rtt_ba));
+
+    let err = node_a.ping_peer(eve.local_addr()).unwrap_err();
+    assert!(matches!(err, NodeError::UntrustedPeer(p) if p == eve.peer_id()));
+    assert!(!node_a
+        .peer_rtts
+        .lock()
+        .unwrap()
+        .contains_key(&eve.peer_id()));
+}
