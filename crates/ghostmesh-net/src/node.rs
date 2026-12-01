@@ -58,6 +58,12 @@ pub enum NodeMessage {
         file_name: String,
         root_hash: [u8; 32],
     },
+    Ping {
+        nonce: u64,
+    },
+    Pong {
+        nonce: u64,
+    },
     Ack,
 }
 
@@ -350,7 +356,13 @@ impl MeshNode {
                     )?;
                     enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
                 }
-                NodeMessage::TransferComplete { .. } | NodeMessage::Ack => {}
+                NodeMessage::Ping { nonce } => {
+                    let resp = NodeMessage::Pong { nonce };
+                    enc.send_encrypted(&serde_json::to_vec(&resp)?)?;
+                }
+                NodeMessage::TransferComplete { .. }
+                | NodeMessage::Pong { .. }
+                | NodeMessage::Ack => {}
             }
         }
         Ok(())
