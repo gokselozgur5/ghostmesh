@@ -288,4 +288,36 @@ mod tests {
 
         let _ = super::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn trust_store_rejects_missing_dangling_symlink_and_unreadable() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = unique_test_dir("trust_store");
+        assert!(super::load_trusted_peers(&dir)
+            .unwrap_err()
+            .contains("trust store not found"));
+
+        let victim = dir.join("victim.json");
+        let store = dir.join("trusted_peers.json");
+        symlink(&victim, &store).unwrap();
+        assert!(super::load_trusted_peers(&dir)
+            .unwrap_err()
+            .contains("symlink"));
+        assert!(super::trust_peer(&dir, &"a".repeat(64))
+            .unwrap_err()
+            .contains("symlink"));
+        assert!(!victim.exists());
+
+        super::fs::remove_file(&store).unwrap();
+        super::fs::write(&store, "[]\n").unwrap();
+        assert!(super::load_trusted_peers(&dir).unwrap().is_empty());
+
+        super::fs::set_permissions(&store, super::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(super::load_trusted_peers(&dir).is_err());
+        assert!(super::trust_peer(&dir, &"b".repeat(64)).is_err());
+
+        let _ = super::fs::set_permissions(&store, super::fs::Permissions::from_mode(0o600));
+        let _ = super::fs::remove_dir_all(&dir);
+    }
 }
