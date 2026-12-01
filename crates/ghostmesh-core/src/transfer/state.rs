@@ -1,6 +1,6 @@
 use super::manifest::{ChunkInfo, ChunkManifest, TransferError};
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 #[derive(Clone, Debug)]
@@ -116,6 +116,22 @@ impl<S: Read + Write + Seek> DiskTransferState<S> {
 
     pub fn is_complete(&self) -> bool {
         self.received_mask.iter().all(|&r| r)
+    }
+
+    /// Verifies `chunk_data` against BLAKE3 metadata and writes it directly at its file offset.
+    pub fn verify_and_store_chunk(
+        &mut self,
+        index: usize,
+        chunk_data: &[u8],
+    ) -> Result<(), TransferError> {
+        let offset = verify_chunk_payload(&self.manifest, index, chunk_data)?.offset;
+        if self.received_mask[index] {
+            return Ok(());
+        }
+        self.sink.seek(SeekFrom::Start(offset))?;
+        self.sink.write_all(chunk_data)?;
+        self.received_mask[index] = true;
+        Ok(())
     }
 
     pub fn sink(&self) -> &S {
