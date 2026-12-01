@@ -489,7 +489,18 @@ fn resolve_safe_parent(root: &Path, dirs: &[String]) -> Result<PathBuf, String> 
                 return Err(format!("unsafe directory component '{}'", cur.display()));
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                fs::create_dir(&cur).map_err(|e| format!("create dir: {e}"))?;
+                if let Err(create_err) = fs::create_dir(&cur) {
+                    if create_err.kind() != std::io::ErrorKind::AlreadyExists {
+                        return Err(format!("create dir: {create_err}"));
+                    }
+                    match fs::symlink_metadata(&cur) {
+                        Ok(m) if !m.file_type().is_symlink() && m.is_dir() => {}
+                        Ok(_) => {
+                            return Err(format!("unsafe directory component '{}'", cur.display()));
+                        }
+                        Err(meta_err) => return Err(format!("inspect dir: {meta_err}")),
+                    }
+                }
             }
             Err(e) => return Err(format!("inspect dir: {e}")),
             Ok(_) => {}
