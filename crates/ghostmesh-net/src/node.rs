@@ -106,16 +106,25 @@ impl Drop for WorkerGuard {
 }
 
 struct PeerTransferGuard {
+    session_id: u64,
     peer: PeerId,
     names: HashSet<String>,
     states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
+    owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
 }
 
 impl Drop for PeerTransferGuard {
     fn drop(&mut self) {
-        if let Ok(mut states) = self.states.lock() {
+        if self.names.is_empty() {
+            return;
+        }
+        if let (Ok(mut states), Ok(mut owners)) = (self.states.lock(), self.owners.lock()) {
             for name in self.names.drain() {
-                states.remove(&(self.peer, name));
+                let key = (self.peer, name);
+                if owners.get(&key).copied() == Some(self.session_id) {
+                    owners.remove(&key);
+                    states.remove(&key);
+                }
             }
         }
     }
@@ -126,6 +135,7 @@ struct SessionState {
     lww_map: Arc<Mutex<LwwMap<String, String>>>,
     or_set: Arc<Mutex<OrSet<String>>>,
     transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
+    transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
     completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     completed_order: Arc<Mutex<VecDeque<String>>>,
     peer_digests: Arc<Mutex<PeerDigests>>,
@@ -359,6 +369,7 @@ pub struct MeshNode {
     pub or_set: Arc<Mutex<OrSet<String>>>,
     pub peer_lww_digests: Arc<Mutex<PeerDigests>>,
     pub transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
+    transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
     pub completed_files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
     completed_order: Arc<Mutex<VecDeque<String>>>,
     pub peer_rtts: Arc<Mutex<HashMap<PeerId, u64>>>,
@@ -388,6 +399,7 @@ impl MeshNode {
         let or_set = Arc::new(Mutex::new(OrSet::new(peer_id)));
         let peer_lww_digests = Arc::new(Mutex::new(HashMap::new()));
         let transfer_states = Arc::new(Mutex::new(HashMap::new()));
+        let transfer_owners = Arc::new(Mutex::new(HashMap::new()));
         let completed_files = Arc::new(Mutex::new(HashMap::new()));
         let completed_order = Arc::new(Mutex::new(VecDeque::new()));
         let peer_rtts = Arc::new(Mutex::new(HashMap::new()));
@@ -403,6 +415,7 @@ impl MeshNode {
             or_set,
             peer_lww_digests,
             transfer_states,
+            transfer_owners,
             completed_files,
             completed_order,
             peer_rtts,
@@ -457,6 +470,7 @@ impl MeshNode {
             lww_map: Arc::clone(&self.lww_map),
             or_set: Arc::clone(&self.or_set),
             transfer_states: Arc::clone(&self.transfer_states),
+            transfer_owners: Arc::clone(&self.transfer_owners),
             completed_files: Arc::clone(&self.completed_files),
             completed_order: Arc::clone(&self.completed_order),
             peer_digests: Arc::clone(&self.peer_lww_digests),
@@ -521,6 +535,7 @@ impl MeshNode {
         slot_guard: WorkerGuard,
     ) -> JoinHandle<()> {
         std::thread::spawn(move || {
+            let session_id = slot_guard.id;
             let _guard = slot_guard;
             if state.shutdown.load(Ordering::SeqCst) {
                 return;
@@ -534,7 +549,7 @@ impl MeshNode {
                 allowed.as_ref(),
             ) {
                 if !state.shutdown.load(Ordering::SeqCst) {
-                    let _ = Self::handle_peer_session(&mut enc, state);
+                    let _ = Self::handle_peer_session(session_id, &mut enc, state);
                 }
             }
         })
@@ -574,6 +589,7 @@ impl MeshNode {
     }
 
     fn handle_peer_session(
+        session_id: u64,
         enc: &mut EncryptedStream,
         state: SessionState,
     ) -> Result<(), NodeError> {
@@ -582,15 +598,18 @@ impl MeshNode {
             lww_map,
             or_set,
             transfer_states,
+            transfer_owners,
             completed_files,
             completed_order,
             peer_digests,
             shutdown,
         } = state;
         let mut transfer_guard = PeerTransferGuard {
+            session_id,
             peer: remote_peer,
             names: HashSet::new(),
             states: Arc::clone(&transfer_states),
+            owners: Arc::clone(&transfer_owners),
         };
         let mut pending_lww_known: Option<(LwwDigest, usize)> = None;
         let mut pending_or_set: Option<Vec<u8>> = None;
@@ -697,7 +716,10 @@ impl MeshNode {
                         let new_state = TransferState::new(manifest)?;
                         {
                             let mut states = transfer_states.lock().unwrap();
-                            if !transfer_guard.names.contains(&name) && states.contains_key(&key) {
+                            let mut owners = transfer_owners.lock().unwrap();
+                            if states.contains_key(&key)
+                                && owners.get(&key).copied() != Some(session_id)
+                            {
                                 return Err(NodeError::Protocol(
                                     "transfer already in progress".into(),
                                 ));
@@ -705,7 +727,8 @@ impl MeshNode {
                             if states.len() >= MAX_ACTIVE_TRANSFERS && !states.contains_key(&key) {
                                 return Err(NodeError::TransferCapacityReached);
                             }
-                            states.insert(key, new_state);
+                            states.insert(key.clone(), new_state);
+                            owners.insert(key, session_id);
                             transfer_guard.names.insert(name);
                         }
                     }
