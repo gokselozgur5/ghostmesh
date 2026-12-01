@@ -476,3 +476,49 @@ fn test_cli_rejects_bad_args_across_subcommands() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("non-UTF-8"));
     }
 }
+
+fn assert_listen_fails_closed(mut cmd: Command, ctx: &str) {
+    let mut child = cmd
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    for _ in 0..50 {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(!status.success(), "{ctx}: listen exited 0");
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let _ = (child.kill(), child.wait());
+    panic!("{ctx}: listen stayed open (fail-open bypass)");
+}
+
+#[test]
+fn test_cli_repro_fail_open_trust_bypasses() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_repro36_{}", std::process::id()));
+    let (cfg, payload) = (base.join("cfg"), base.join("msg.txt"));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(&payload, b"payload").unwrap();
+    let p = payload.to_str().unwrap();
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"));
+    c.args(["listen", "127.0.0.1:0"])
+        .env_remove("GHOSTMESH_CONFIG_DIR")
+        .env_remove("HOME");
+    assert_listen_fails_closed(c, "unset HOME");
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"));
+    c.args(["send", "127.0.0.1:9", p])
+        .env_remove("GHOSTMESH_CONFIG_DIR")
+        .env_remove("HOME");
+    assert!(String::from_utf8_lossy(&c.output().unwrap().stderr).contains("HOME"));
+
+    init_peer(&cfg);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"));
+    c.args(["listen", "127.0.0.1:0"])
+        .env("GHOSTMESH_CONFIG_DIR", &cfg);
+    assert_listen_fails_closed(c, "missing store");
+    let err = run_cfg(&cfg, &["send", "127.0.0.1:9", p]);
+    assert!(String::from_utf8_lossy(&err.stderr).contains("trust"));
+    let _ = std::fs::remove_dir_all(&base);
+}
