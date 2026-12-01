@@ -1566,4 +1566,31 @@ mod tests {
         );
         assert!(lock_recover(&node_a.or_set).contains(&"el".into()));
     }
+
+    #[test]
+    fn peer_transfer_guard_drop_recovers_poisoned_locks() {
+        let pid = PeerIdentity::generate(&mut rand_core::OsRng).peer_id();
+        let man = ChunkManifest::build("leak.bin".into(), b"data", 64 * 1024).unwrap();
+        for poison_owners in [false, true] {
+            let states = Arc::new(Mutex::new(HashMap::new()));
+            let owners = Arc::new(Mutex::new(HashMap::new()));
+            let key = (pid, "leak.bin".to_string());
+            lock_recover(&states).insert(key.clone(), TransferState::new(man.clone()).unwrap());
+            lock_recover(&owners).insert(key, 7);
+            let guard = PeerTransferGuard {
+                session_id: 7,
+                peer: pid,
+                names: HashSet::from(["leak.bin".into()]),
+                states: Arc::clone(&states),
+                owners: Arc::clone(&owners),
+            };
+            if poison_owners {
+                poison_lock(&owners);
+            } else {
+                poison_lock(&states);
+            }
+            drop(guard);
+            assert!(lock_recover(&states).is_empty() && lock_recover(&owners).is_empty());
+        }
+    }
 }
