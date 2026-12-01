@@ -20,6 +20,7 @@ pub const MAX_ORSET_ENTRIES: usize = 2048;
 pub const MAX_SYNC_BATCH_BYTES: usize = 1024 * 1024;
 pub const ORSET_CHUNK_RAW_BYTES: usize = 256 * 1024;
 pub const MAX_CRDT_SYNC_BYTES: usize = MAX_TRANSFER_BYTES as usize;
+pub const MAX_WIRE_HLC_PHYSICAL_MS: u64 = u64::MAX / 2;
 pub const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Error)]
@@ -459,13 +460,45 @@ fn split_lww_map_batches(
     )
 }
 
+fn validate_wire_hlc(ts: HlcTimestamp) -> Result<(), NodeError> {
+    if ts.physical_ms > MAX_WIRE_HLC_PHYSICAL_MS {
+        return Err(NodeError::Protocol("poisoned wire HLC timestamp".into()));
+    }
+    Ok(())
+}
+
+fn validate_lww_digest(digest: &LwwDigest) -> Result<(), NodeError> {
+    digest.values().try_for_each(|&ts| validate_wire_hlc(ts))
+}
+
+fn validate_lww_map(map: &LwwMap<String, String>) -> Result<(), NodeError> {
+    map.entries()
+        .values()
+        .try_for_each(|e| validate_wire_hlc(e.timestamp))
+}
+
+fn validate_wire_message(msg: &NodeMessage) -> Result<(), NodeError> {
+    match msg {
+        NodeMessage::SyncLwwRequest { known, .. }
+        | NodeMessage::SyncLwwDigestResponse { known, .. } => validate_lww_digest(known),
+        NodeMessage::SyncLwwResponse { delta, .. } => validate_lww_map(delta),
+        _ => Ok(()),
+    }
+}
+
+fn decode_msg(bytes: &[u8]) -> Result<NodeMessage, NodeError> {
+    let msg: NodeMessage = serde_json::from_slice(bytes)?;
+    validate_wire_message(&msg)?;
+    Ok(msg)
+}
+
 fn send_msg(enc: &mut EncryptedStream, msg: &NodeMessage) -> Result<(), NodeError> {
     enc.send_encrypted(&serde_json::to_vec(msg)?)?;
     Ok(())
 }
 
 fn recv_msg(enc: &mut EncryptedStream) -> Result<NodeMessage, NodeError> {
-    Ok(serde_json::from_slice(&enc.recv_encrypted()?)?)
+    decode_msg(&enc.recv_encrypted()?)
 }
 
 fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
@@ -602,6 +635,7 @@ fn merge_lww_guard(
     incoming: LwwMap<String, String>,
     max_entries: usize,
 ) -> Result<(), NodeError> {
+    validate_lww_map(&incoming)?;
     if incoming.entries().len() > max_entries {
         return Err(NodeError::Protocol("oversized LWW state".into()));
     }
@@ -1145,7 +1179,7 @@ impl MeshNode {
             if shutdown.load(Ordering::SeqCst) {
                 break;
             }
-            let msg: NodeMessage = serde_json::from_slice(&plaintext)?;
+            let msg = decode_msg(&plaintext)?;
             if pending_lww_known.is_some() && !matches!(msg, NodeMessage::SyncLwwRequest { .. }) {
                 return Err(NodeError::Protocol(
                     "expected SyncLwwRequest continuation".into(),
