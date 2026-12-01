@@ -337,3 +337,25 @@ fn test_cli_sync_uses_initialized_identity() {
     let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(hex, pid);
 }
+
+#[test]
+fn test_cli_sync_without_home_uses_ephemeral_peer_id() {
+    let data = std::env::temp_dir().join(format!("ghostmesh_sync_nohome_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&data);
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("sample.txt"), b"payload").unwrap();
+    let run = || {
+        Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+            .args(["sync", data.to_str().unwrap(), "--json"])
+            .env_remove("GHOSTMESH_CONFIG_DIR")
+            .env_remove("HOME")
+            .output()
+            .unwrap()
+    };
+    let (o1, o2) = (run(), run());
+    let _ = std::fs::remove_dir_all(&data);
+    assert!(o1.status.success() && o2.status.success());
+    let v1: serde_json::Value = serde_json::from_slice(&o1.stdout).unwrap();
+    let v2: serde_json::Value = serde_json::from_slice(&o2.stdout).unwrap();
+    assert_ne!(v1["crdt"]["hlc"]["peer_id"], v2["crdt"]["hlc"]["peer_id"]);
+}
