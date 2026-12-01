@@ -38,6 +38,10 @@ pub enum NodeMessage {
     SyncLwwResponse {
         delta: LwwMap<String, String>,
     },
+    SyncOrSetRequest,
+    SyncOrSetResponse {
+        state: OrSet<String>,
+    },
     SendFileManifest {
         manifest: ChunkManifest,
     },
@@ -221,7 +225,7 @@ impl MeshNode {
     ) -> Result<(), NodeError> {
         let SessionState {
             lww_map,
-            or_set: _or_set,
+            or_set,
             transfer_states,
             completed_files,
         } = state;
@@ -235,6 +239,15 @@ impl MeshNode {
                 }
                 NodeMessage::SyncLwwResponse { delta } => {
                     lww_map.lock().unwrap().merge(delta);
+                    enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
+                }
+                NodeMessage::SyncOrSetRequest => {
+                    let state = or_set.lock().unwrap().clone();
+                    let resp = NodeMessage::SyncOrSetResponse { state };
+                    enc.send_encrypted(&serde_json::to_vec(&resp)?)?;
+                }
+                NodeMessage::SyncOrSetResponse { state } => {
+                    or_set.lock().unwrap().merge(state);
                     enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
                 }
                 NodeMessage::SendFileManifest { manifest } => {
@@ -300,6 +313,27 @@ impl MeshNode {
 
         let my_delta = self.lww_map.lock().unwrap().delta_since(None);
         let push_msg = NodeMessage::SyncLwwResponse { delta: my_delta };
+        enc.send_encrypted(&serde_json::to_vec(&push_msg)?)?;
+        let _ = enc.recv_encrypted()?;
+        Ok(())
+    }
+
+    /// Synchronizes OrSet state bidirectionally with the peer at `peer_addr`.
+    pub fn sync_or_set_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
+        let mut enc = self.connect_peer(peer_addr)?;
+        enc.send_encrypted(&serde_json::to_vec(&NodeMessage::SyncOrSetRequest)?)?;
+        let resp: NodeMessage = serde_json::from_slice(&enc.recv_encrypted()?)?;
+        let remote_state = match resp {
+            NodeMessage::SyncOrSetResponse { state } => state,
+            _ => return Err(NodeError::Protocol("expected SyncOrSetResponse".into())),
+        };
+        let my_state = {
+            let mut guard = self.or_set.lock().unwrap();
+            let local = guard.clone();
+            guard.merge(remote_state);
+            local
+        };
+        let push_msg = NodeMessage::SyncOrSetResponse { state: my_state };
         enc.send_encrypted(&serde_json::to_vec(&push_msg)?)?;
         let _ = enc.recv_encrypted()?;
         Ok(())
