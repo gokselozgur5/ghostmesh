@@ -282,13 +282,7 @@ pub fn run_live_demo() {
 
     let payload = b"LIVE_MESH_ENCRYPTED_TRANSFER_VALIDATION";
     node_a.send_file_to(b_addr, "live.bin", payload).unwrap();
-    let file = node_b
-        .completed_files
-        .lock()
-        .unwrap()
-        .get("live.bin")
-        .unwrap()
-        .clone();
+    let file = node_b.completed_file_bytes("live.bin").unwrap();
     assert_eq!(&file, payload);
     println!(
         "File Transfer: verified {} bytes encrypted transfer.",
@@ -456,7 +450,7 @@ fn spawn_announce_loop(
 }
 
 fn flush_completed_files(node: &MeshNode, out_root: &Path) {
-    let pending: Vec<(String, Vec<u8>)> = node.completed_files.lock().unwrap().drain().collect();
+    let pending = node.drain_completed_files();
     for (name, bytes) in pending {
         if let Err(e) = persist_out_file(out_root, &name, &bytes) {
             eprintln!("listen out-dir skipped '{name}': {e}");

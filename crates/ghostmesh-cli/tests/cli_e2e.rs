@@ -820,11 +820,7 @@ fn test_cli_sync_push_crdt_convergence_and_fail_closed_errors() {
         .unwrap()
         .contains(&"sub/note.txt".to_string()));
     assert_eq!(
-        peer.completed_files
-            .lock()
-            .unwrap()
-            .get("sub/note.txt")
-            .unwrap(),
+        peer.completed_file_bytes("sub/note.txt").unwrap(),
         b"crdt-sync"
     );
     let _ = std::fs::remove_dir_all(&base);
