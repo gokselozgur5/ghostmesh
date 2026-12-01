@@ -146,11 +146,17 @@ fn scan_directory_rejects_backslash_and_colliding_paths() {
     fs::create_dir_all(dir.join("sub")).unwrap();
     fs::write(dir.join("sub/file.txt"), b"nested").unwrap();
     fs::write(dir.join("sub\\file.txt"), b"backslash").unwrap();
-    assert!(scan_directory(&dir, DEFAULT_CHUNK_SIZE).is_err());
+    assert!(matches!(
+        scan_directory(&dir, DEFAULT_CHUNK_SIZE),
+        Err(SyncError::InvalidPath(_))
+    ));
 
     let single = temp_root("backslash_single");
     fs::write(single.join("a\\b.txt"), b"backslash").unwrap();
-    assert!(scan_directory(&single, DEFAULT_CHUNK_SIZE).is_err());
+    assert!(matches!(
+        scan_directory(&single, DEFAULT_CHUNK_SIZE),
+        Err(SyncError::InvalidPath(_))
+    ));
 
     let _ = fs::remove_dir_all(&dir);
     let _ = fs::remove_dir_all(&single);
@@ -172,6 +178,9 @@ fn scan_directory_rejects_non_utf8_filenames() {
         }
         panic!("filesystem rejected non-UTF-8 test filename");
     }
-    assert!(scan_directory(&dir, DEFAULT_CHUNK_SIZE).is_err());
+    assert!(matches!(
+        scan_directory(&dir, DEFAULT_CHUNK_SIZE),
+        Err(SyncError::NonUtf8Path(_))
+    ));
     let _ = fs::remove_dir_all(&dir);
 }
