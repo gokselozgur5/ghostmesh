@@ -129,3 +129,39 @@ fn test_allowlist_handshake_accepts_and_rejects() {
     assert!(matches!(cli_rej, Err(HandshakeError::UntrustedPeer(p)) if p == bob_id));
     srv.join().unwrap();
 }
+
+fn connect_encrypted_pair() -> (EncryptedStream, EncryptedStream) {
+    let mut rng = rand_core::OsRng;
+    let alice = PeerIdentity::generate(&mut rng);
+    let bob = PeerIdentity::generate(&mut rng);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = thread::spawn(move || {
+        let (s, _) = listener.accept().unwrap();
+        server_handshake(s, &bob, &mut rand_core::OsRng).unwrap()
+    });
+    let cli = client_handshake(TcpStream::connect(addr).unwrap(), &alice, &mut rng).unwrap();
+    (cli, srv.join().unwrap())
+}
+
+#[test]
+fn test_encrypted_stream_rekey_roundtrip() {
+    let (mut alice, mut bob) = connect_encrypted_pair();
+    assert_eq!(alice.epoch(), (0, 0));
+    assert_eq!(bob.epoch(), (0, 0));
+
+    alice.send_encrypted(b"epoch-0").unwrap();
+    assert_eq!(bob.recv_encrypted().unwrap(), b"epoch-0");
+
+    for (expected_epoch, salt) in [(1, b"salt-epoch-1"), (2, b"salt-epoch-2")] {
+        alice.rekey(salt);
+        bob.rekey(salt);
+        assert_eq!(alice.epoch(), (expected_epoch, expected_epoch));
+        assert_eq!(bob.epoch(), (expected_epoch, expected_epoch));
+
+        alice.send_encrypted(b"c2s-rekeyed").unwrap();
+        assert_eq!(bob.recv_encrypted().unwrap(), b"c2s-rekeyed");
+        bob.send_encrypted(b"s2c-rekeyed").unwrap();
+        assert_eq!(alice.recv_encrypted().unwrap(), b"s2c-rekeyed");
+    }
+}
