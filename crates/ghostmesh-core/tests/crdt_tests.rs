@@ -1,7 +1,11 @@
 use ghostmesh_core::crdt::or_set::OrSetError;
-use ghostmesh_core::crdt::{HlcTimestamp, LwwMap, OrSet};
+use ghostmesh_core::crdt::{HlcTimestamp, LwwMap, OrSet, PNCounter};
 use ghostmesh_core::identity::PeerId;
-use serde::de::{self, value::SeqDeserializer, Deserialize, IntoDeserializer, Visitor};
+use ghostmesh_core::PNCounter as RootPNCounter;
+use serde::de::{
+    self, value::SeqDeserializer, Deserialize, DeserializeOwned, IntoDeserializer, Visitor,
+};
+use serde::Serialize;
 
 #[test]
 fn hlc_causality_and_ordering() {
@@ -251,4 +255,44 @@ fn or_set_skips_colliding_tombstone_tags_on_insert() {
     local.merge(de_orset(vec![], vec![t1, t2], 0, 2));
     assert_eq!(local.insert("ok".to_string()).seq, cap + 2);
     assert!(local.contains(&"ok".to_string()));
+}
+
+#[test]
+fn pncounter_increment_decrement_and_negative_values() {
+    let (p1, p2) = (PeerId([1u8; 32]), PeerId([2u8; 32]));
+    let mut counter = RootPNCounter::new();
+    assert_eq!(counter, PNCounter::new());
+    assert_eq!(counter.value(), 0);
+
+    counter.increment(p1, 0);
+    counter.decrement(p2, 0);
+    assert_eq!(counter, PNCounter::new());
+
+    counter.increment(p1, 10);
+    counter.decrement(p1, 3);
+    assert_eq!(counter.value(), 7);
+
+    counter.decrement(p2, 15);
+    assert_eq!(counter.value(), -8);
+}
+
+#[test]
+fn pncounter_traits_and_canonical_deserialize() {
+    fn assert_traits<T: Serialize + DeserializeOwned + Clone + std::fmt::Debug + Eq>() {}
+    assert_traits::<PNCounter>();
+
+    let raw = DeVal::Seq(vec![
+        DeVal::Seq(vec![
+            DeVal::Seq(vec![de_peer(1), DeVal::U64(4)]),
+            DeVal::Seq(vec![de_peer(1), DeVal::U64(9)]),
+            DeVal::Seq(vec![de_peer(2), DeVal::U64(0)]),
+        ]),
+        DeVal::Seq(vec![DeVal::Seq(vec![de_peer(2), DeVal::U64(12)])]),
+    ]);
+    let decoded = PNCounter::deserialize(raw).expect("deserialize PNCounter");
+    let mut expected = PNCounter::new();
+    expected.increment(PeerId([1u8; 32]), 9);
+    expected.decrement(PeerId([2u8; 32]), 12);
+    assert_eq!(decoded, expected);
+    assert_eq!(decoded.value(), -3);
 }
