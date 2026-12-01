@@ -1223,4 +1223,44 @@ mod tests {
         }
         assert_eq!(accepted.load(Ordering::SeqCst), 1);
     }
+
+    #[test]
+    fn accept_loop_recovers_from_worker_spawn_failure() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let _c1 = TcpStream::connect(addr).unwrap();
+        let (s1, _) = listener.accept().unwrap();
+        let _c2 = TcpStream::connect(addr).unwrap();
+        let (s2, _) = listener.accept().unwrap();
+        let mut events = VecDeque::from([Ok(s1), Ok(s2)]);
+        let shutdown = AtomicBool::new(false);
+        let active_peers = Arc::new(AtomicUsize::new(0));
+        let workers = Arc::new(Mutex::new(HashMap::new()));
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let att_bg = Arc::clone(&attempts);
+        MeshNode::accept_loop_with(
+            &shutdown,
+            &active_peers,
+            &workers,
+            || {
+                events
+                    .pop_front()
+                    .unwrap_or_else(|| Err(io::Error::from(io::ErrorKind::InvalidInput)))
+            },
+            move |_stream, guard| {
+                if att_bg.fetch_add(1, Ordering::SeqCst) == 0 {
+                    drop(guard);
+                    return Err(io::Error::other("spawn failed"));
+                }
+                Ok(std::thread::spawn(move || drop(guard)))
+            },
+        );
+        assert!(!workers.is_poisoned());
+        let entries: Vec<_> = workers.lock().unwrap().drain().collect();
+        for (_, (_, h)) in entries {
+            let _ = h.join();
+        }
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(active_peers.load(Ordering::SeqCst), 0);
+    }
 }
