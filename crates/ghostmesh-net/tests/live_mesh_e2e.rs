@@ -2,7 +2,9 @@ use ghostmesh_core::crdt::HlcTimestamp;
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::ChunkManifest;
 use ghostmesh_net::handshake::{client_handshake, server_handshake};
-use ghostmesh_net::node::{LwwDigest, MeshNode, NodeError, NodeMessage, MAX_ACTIVE_TRANSFERS};
+use ghostmesh_net::node::{
+    LwwDigest, MeshNode, NodeError, NodeMessage, MAX_ACTIVE_TRANSFERS, MAX_COMPLETED_FILES,
+};
 use std::collections::HashSet;
 use std::net::{TcpListener, TcpStream};
 
@@ -518,4 +520,43 @@ fn test_reassemble_error_cleans_transfer_state() {
         .lock()
         .unwrap()
         .contains_key("bad_root.bin"));
+}
+
+#[test]
+fn test_completed_files_bounded_and_shutdown_cancels_workers() {
+    let mut rng = rand_core::OsRng;
+    let recv = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let id = PeerIdentity::generate(&mut rng);
+    let mut sb = client_handshake(
+        TcpStream::connect(recv.local_addr()).unwrap(),
+        &id,
+        &mut rng,
+    )
+    .unwrap();
+    for i in 0..(MAX_COMPLETED_FILES + 3) {
+        let m = ChunkManifest::build(format!("f_{i}.bin"), &[], 64 * 1024).unwrap();
+        let bytes = serde_json::to_vec(&NodeMessage::SendFileManifest { manifest: m }).unwrap();
+        sb.send_encrypted(&bytes).unwrap();
+        let _ = sb.recv_encrypted().unwrap();
+    }
+    let comp = recv.completed_files.lock().unwrap();
+    assert_eq!(comp.len(), MAX_COMPLETED_FILES);
+    let last = format!("f_{}.bin", MAX_COMPLETED_FILES + 2);
+    assert!(!comp.contains_key("f_0.bin") && comp.contains_key(&last));
+    drop(comp);
+
+    assert_eq!(recv.active_peers(), 1);
+    let started = std::time::Instant::now();
+    recv.shutdown();
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    assert_eq!(recv.active_peers(), 0);
+    let late = ChunkManifest::build("after.bin".into(), &[], 64 * 1024).unwrap();
+    let _ = sb.send_encrypted(
+        &serde_json::to_vec(&NodeMessage::SendFileManifest { manifest: late }).unwrap(),
+    );
+    assert!(!recv
+        .completed_files
+        .lock()
+        .unwrap()
+        .contains_key("after.bin"));
 }
