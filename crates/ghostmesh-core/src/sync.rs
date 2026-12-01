@@ -115,7 +115,8 @@ pub fn scan_directory(root: &Path, chunk_size: usize) -> Result<Vec<ChunkManifes
         return Err(SyncError::NotADirectory(root.to_path_buf()));
     }
     let mut manifests = Vec::new();
-    walk(root, root, chunk_size, &mut manifests)?;
+    let mut seen = BTreeSet::new();
+    walk(root, root, chunk_size, &mut seen, &mut manifests)?;
     manifests.sort_by(|a, b| a.file_name.cmp(&b.file_name));
     Ok(manifests)
 }
@@ -124,6 +125,7 @@ fn walk(
     root: &Path,
     dir: &Path,
     chunk: usize,
+    seen: &mut BTreeSet<String>,
     out: &mut Vec<ChunkManifest>,
 ) -> Result<(), SyncError> {
     let mut entries = fs::read_dir(dir)?
@@ -134,10 +136,10 @@ fn walk(
         let meta = fs::symlink_metadata(&path)?;
         // symlink_metadata reports false for both is_dir and is_file on symlinks.
         if meta.is_dir() {
-            walk(root, &path, chunk, out)?;
+            walk(root, &path, chunk, seen, out)?;
         } else if meta.is_file() {
             let name = normalize_relative_path(root, &path)?;
-            out.push(ChunkManifest::build(name, &fs::read(&path)?, chunk)?);
+            push_manifest(name, &fs::read(&path)?, chunk, seen, out)?;
         }
     }
     Ok(())
@@ -174,4 +176,18 @@ fn validate_segment<'a>(seg: &'a OsStr, path: &Path) -> Result<&'a str, SyncErro
         return Err(SyncError::InvalidPath(path.to_path_buf()));
     }
     Ok(s)
+}
+
+fn push_manifest(
+    name: String,
+    data: &[u8],
+    chunk: usize,
+    seen: &mut BTreeSet<String>,
+    out: &mut Vec<ChunkManifest>,
+) -> Result<(), SyncError> {
+    if !seen.insert(name.clone()) {
+        return Err(SyncError::DuplicatePath(name));
+    }
+    out.push(ChunkManifest::build(name, data, chunk)?);
+    Ok(())
 }
