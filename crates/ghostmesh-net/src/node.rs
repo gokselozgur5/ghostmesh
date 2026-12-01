@@ -714,7 +714,22 @@ impl MeshNode {
                 NodeMessage::SendFileManifest { manifest } => {
                     manifest.validate(MAX_TRANSFER_BYTES)?;
                     let name = manifest.file_name.clone();
+                    let key = (remote_peer, name.clone());
                     if manifest.total_size == 0 {
+                        {
+                            let mut states = transfer_states.lock().unwrap();
+                            let mut owners = transfer_owners.lock().unwrap();
+                            if states.contains_key(&key)
+                                && owners.get(&key).copied() != Some(session_id)
+                            {
+                                return Err(NodeError::Protocol(
+                                    "transfer already in progress".into(),
+                                ));
+                            }
+                            states.remove(&key);
+                            owners.remove(&key);
+                            transfer_guard.names.remove(&name);
+                        }
                         let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
                         store_completed_with_limits(
                             &completed_files,
@@ -724,7 +739,6 @@ impl MeshNode {
                             limits,
                         );
                     } else {
-                        let key = (remote_peer, name.clone());
                         let new_state = TransferState::new(manifest)?;
                         {
                             let mut states = transfer_states.lock().unwrap();
