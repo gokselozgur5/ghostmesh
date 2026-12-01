@@ -1,4 +1,5 @@
 use ghostmesh_net::node::MeshNode;
+use std::collections::{BTreeSet, HashMap};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NodeStatus {
@@ -82,34 +83,63 @@ impl MonitorState {
         let short = peer_hex.get(..4).unwrap_or(&peer_hex);
         let addr = node.local_addr();
         let crdt = node.lww_map.lock().map_or(0, |m| m.entries().len() as u64);
-        let peers: Vec<String> = node
-            .or_set
+        let or_elems = node.or_set.lock().map(|o| o.elements()).unwrap_or_default();
+        let rtts: HashMap<String, u32> = node
+            .peer_rtts
             .lock()
-            .map_or(vec![], |o| o.elements().into_iter().collect());
+            .map(|m| {
+                m.iter()
+                    .map(|(p, &ms)| (p.to_hex(), ms.min(u32::MAX as u64) as u32))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut peers: BTreeSet<String> = or_elems.iter().cloned().collect();
+        peers.extend(rtts.keys().cloned());
+        peers.remove(&peer_hex);
+        let active_conns = node.active_peers();
         let done = node.completed_files.lock().map_or(0, |f| f.len());
-        let mk = |id, name, a, links| MonitorNode {
+        let has_active_xfer = node.transfer_states.lock().is_ok_and(|x| !x.is_empty());
+        let mk = |id, name, a, status, links| MonitorNode {
             id,
             name,
             addr: a,
-            status: NodeStatus::Online,
+            status,
             crdt_version: crdt,
             active_links: links,
+        };
+        let status = if has_active_xfer {
+            NodeStatus::Syncing
+        } else {
+            NodeStatus::Online
         };
         s.nodes.push(mk(
             peer_hex.clone(),
             format!("LOCAL-{short}"),
             addr.to_string(),
-            peers.len(),
+            status,
+            peers.len().max(active_conns),
         ));
         for p in &peers {
+            let label = if rtts.contains_key(p) {
+                "probed"
+            } else {
+                "discovered"
+            };
             s.nodes.push(mk(
                 p.clone(),
                 format!("PEER-{}", p.get(..4).unwrap_or(p)),
-                "discovered".into(),
+                label.into(),
+                NodeStatus::Online,
                 1,
             ));
         }
         s.matrix = vec![vec![None; s.nodes.len()]; s.nodes.len()];
+        for i in 1..s.nodes.len() {
+            if let Some(&ms) = rtts.get(&s.nodes[i].id) {
+                s.matrix[0][i] = Some(ms);
+                s.matrix[i][0] = Some(ms);
+            }
+        }
         if let Ok(xfers) = node.transfer_states.lock() {
             for st in xfers.values() {
                 let total = st.manifest.chunks.len();
@@ -124,8 +154,9 @@ impl MonitorState {
             }
         }
         s.add_event(format!(
-            "[LIVE] {short} @ {addr} | up {uptime_secs}s | crdt:{crdt} | peers:{} | files:{done}",
-            peers.len()
+            "[LIVE] {short} @ {addr} | up {uptime_secs}s | crdt:{crdt} | orset:{} | active:{active_conns} | rtts:{} | files:{done}",
+            or_elems.len(),
+            rtts.len()
         ));
         s
     }
