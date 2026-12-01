@@ -95,11 +95,10 @@ fn test_live_chunked_encrypted_file_transfer() {
         .send_file_to(receiver_node.local_addr(), test_file_name, &original_bytes)
         .unwrap();
 
-    let completed = receiver_node.completed_files.lock().unwrap();
-    let received_bytes = completed
-        .get(test_file_name)
+    let received_bytes = receiver_node
+        .completed_file_bytes(test_file_name)
         .expect("file not found in receiver");
-    assert_eq!(received_bytes, &original_bytes);
+    assert_eq!(received_bytes, original_bytes);
 }
 
 #[test]
@@ -209,9 +208,8 @@ fn test_trusted_allowlist_accepts_trusted_and_rejects_untrusted() {
         .send_file_to(node_a.local_addr(), "bad.txt", b"nope")
         .is_err());
     assert!(eve.sync_lww_with(node_a.local_addr()).is_err());
-    let files = node_a.completed_files.lock().unwrap();
-    assert_eq!(files.get("ok.txt").unwrap(), b"trusted");
-    assert!(!files.contains_key("bad.txt"));
+    assert_eq!(node_a.completed_file_bytes("ok.txt").unwrap(), b"trusted");
+    assert!(node_a.completed_file_bytes("bad.txt").is_none());
 
     let out_err = node_a.sync_lww_with(eve.local_addr()).unwrap_err();
     assert!(matches!(out_err, NodeError::UntrustedPeer(p) if p == pid_eve));
@@ -236,10 +234,7 @@ fn test_set_trusted_peers_updates_allowlist_dynamically() {
     node_b
         .send_file_to(node_a.local_addr(), "a.txt", b"hi")
         .unwrap();
-    assert_eq!(
-        node_a.completed_files.lock().unwrap().get("a.txt").unwrap(),
-        b"hi"
-    );
+    assert_eq!(node_a.completed_file_bytes("a.txt").unwrap(), b"hi");
 
     node_a.set_trusted_peers(None);
     assert!(node_a.trusted_peers().is_none());
@@ -479,10 +474,10 @@ fn test_concurrent_peers_isolate_same_filename_transfers() {
     node_c
         .send_file_to(recv.local_addr(), "shared.bin", &data_c)
         .unwrap();
-    assert_eq!(recv.completed_files.lock().unwrap()["shared.bin"], data_c);
+    assert_eq!(recv.completed_file_bytes("shared.bin").unwrap(), data_c);
 
     send_part(&mut sb, 1);
-    assert_eq!(recv.completed_files.lock().unwrap()["shared.bin"], data_b);
+    assert_eq!(recv.completed_file_bytes("shared.bin").unwrap(), data_b);
     assert!(recv.transfer_states.lock().unwrap().is_empty());
 }
 
@@ -520,11 +515,7 @@ fn test_reassemble_error_cleans_transfer_state() {
         .unwrap();
     assert!(sb.recv_encrypted().is_err());
     assert!(recv.transfer_states.lock().unwrap().is_empty());
-    assert!(!recv
-        .completed_files
-        .lock()
-        .unwrap()
-        .contains_key("bad_root.bin"));
+    assert!(recv.completed_file_bytes("bad_root.bin").is_none());
 }
 
 #[test]
@@ -544,11 +535,10 @@ fn test_completed_files_bounded_and_shutdown_cancels_workers() {
         sb.send_encrypted(&bytes).unwrap();
         let _ = sb.recv_encrypted().unwrap();
     }
-    let comp = recv.completed_files.lock().unwrap();
-    assert_eq!(comp.len(), MAX_COMPLETED_FILES);
+    assert_eq!(recv.completed_file_count(), MAX_COMPLETED_FILES);
     let last = format!("f_{}.bin", MAX_COMPLETED_FILES + 2);
-    assert!(!comp.contains_key("f_0.bin") && comp.contains_key(&last));
-    drop(comp);
+    assert!(recv.completed_file_bytes("f_0.bin").is_none());
+    assert!(recv.completed_file_bytes(&last).is_some());
 
     assert_eq!(recv.active_peers(), 1);
     let started = std::time::Instant::now();
@@ -559,11 +549,7 @@ fn test_completed_files_bounded_and_shutdown_cancels_workers() {
     let _ = sb.send_encrypted(
         &serde_json::to_vec(&NodeMessage::SendFileManifest { manifest: late }).unwrap(),
     );
-    assert!(!recv
-        .completed_files
-        .lock()
-        .unwrap()
-        .contains_key("after.bin"));
+    assert!(recv.completed_file_bytes("after.bin").is_none());
 }
 
 #[test]
@@ -783,7 +769,7 @@ fn test_repro_cross_session_transfer_eviction_race() {
     send(&mut s1, &c1);
     let ack: NodeMessage = serde_json::from_slice(&s1.recv_encrypted().unwrap()).unwrap();
     assert!(matches!(ack, NodeMessage::Ack));
-    assert_eq!(recv.completed_files.lock().unwrap()["race.bin"], data);
+    assert_eq!(recv.completed_file_bytes("race.bin").unwrap(), data);
     assert!(recv.transfer_states.lock().unwrap().is_empty());
 }
 
@@ -817,12 +803,12 @@ fn test_repro_zero_byte_manifest_active_transfer_race() {
         },
     );
     assert!(s2.recv_encrypted().is_err());
-    assert!(!recv.completed_files.lock().unwrap().contains_key("z.bin"));
+    assert!(recv.completed_file_bytes("z.bin").is_none());
     send(&mut s1, &NodeMessage::SendFileManifest { manifest: zero });
     let ack: NodeMessage = serde_json::from_slice(&s1.recv_encrypted().unwrap()).unwrap();
     assert!(matches!(ack, NodeMessage::Ack));
     assert!(recv.transfer_states.lock().unwrap().is_empty());
-    assert!(recv.completed_files.lock().unwrap()["z.bin"].is_empty());
+    assert!(recv.completed_file_bytes("z.bin").unwrap().is_empty());
     let c0 = NodeMessage::SendFileChunk {
         file_name: "z.bin".into(),
         chunk_index: 0,
@@ -874,7 +860,7 @@ fn test_peer_transfer_guard_drop_preserves_later_session() {
     assert_eq!(recv.active_peers(), 1);
     assert_eq!(recv.transfer_states.lock().unwrap().len(), 1);
     tx(&mut s2, &chunk(1));
-    assert_eq!(recv.completed_files.lock().unwrap()["g.bin"], data);
+    assert_eq!(recv.completed_file_bytes("g.bin").unwrap(), data);
     assert!(recv.transfer_states.lock().unwrap().is_empty());
 }
 
