@@ -272,11 +272,7 @@ pub fn run_live_demo() {
     );
 
     let ts = HlcTimestamp::new(100, 1, node_a.peer_id());
-    node_a
-        .lww_map
-        .lock()
-        .unwrap()
-        .set("k".into(), "v".into(), ts);
+    node_a.set_lww("k".into(), "v".into(), ts);
     node_a.sync_lww_with(b_addr).unwrap();
     println!("CRDT Sync: node_b network='ghostmesh-live'");
 
@@ -618,8 +614,9 @@ fn push_sync_to_peer(
     manifests: &[ChunkManifest],
     crdt: &SyncState,
 ) -> Result<PushReport, String> {
-    node.lww_map.lock().unwrap().merge(crdt.file_hashes.clone());
-    node.or_set.lock().unwrap().merge(crdt.active_files.clone());
+    node.merge_lww(crdt.file_hashes.clone());
+    node.merge_or_set(crdt.active_files.clone())
+        .map_err(|e| format!("merge or-set: {e}"))?;
     node.sync_lww_with(peer_addr)
         .map_err(|e| format!("sync lww: {e}"))?;
     node.sync_or_set_with(peer_addr)

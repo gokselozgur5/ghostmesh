@@ -808,17 +808,8 @@ fn test_cli_sync_push_crdt_convergence_and_fail_closed_errors() {
     );
     let out = String::from_utf8_lossy(&ok.stdout);
     assert!(out.contains(&format!("Pushed to {addr}: 1 file(s), 9 byte(s)")));
-    assert!(peer
-        .lww_map
-        .lock()
-        .unwrap()
-        .get(&"sub/note.txt".to_string())
-        .is_some());
-    assert!(peer
-        .or_set
-        .lock()
-        .unwrap()
-        .contains(&"sub/note.txt".to_string()));
+    assert!(peer.get_lww("sub/note.txt").is_some());
+    assert!(peer.or_set_snapshot().contains(&"sub/note.txt".to_string()));
     assert_eq!(
         peer.completed_file_bytes("sub/note.txt").unwrap(),
         b"crdt-sync"
