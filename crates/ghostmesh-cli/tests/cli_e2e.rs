@@ -937,3 +937,29 @@ fn test_cli_bench_json_and_text() {
     assert!(out.contains("Bench (65536 bytes):"));
     assert!(out.contains("blake3:") && out.contains("aead:") && out.contains("crdt:"));
 }
+
+#[test]
+fn test_cli_bench_rejects_invalid_flags() {
+    let cases: &[&[&str]] = &[
+        &["bench", "--bytes"],
+        &["bench", "--bytes", "0"],
+        &["bench", "--bytes", "-1"],
+        &["bench", "--bytes", "abc"],
+        &["bench", "--bytes", "67108865"],
+        &["bench", "--bytes", "65536", "--bytes", "65536"],
+        &["bench", "--json", "--json"],
+        &["bench", "--unknown"],
+        &["bench", "extra"],
+    ];
+    for args in cases {
+        let out = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+            .args(*args)
+            .output()
+            .expect("run invalid bench");
+        assert_eq!(out.status.code(), Some(1), "args={args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("Usage:"),
+            "args={args:?}"
+        );
+    }
+}
