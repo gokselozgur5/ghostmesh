@@ -153,3 +153,41 @@ fn test_discovery_cache_bounded_eviction_and_zero_capacity() {
     assert!(zero_cap.is_empty());
     assert!(zero_cap.active_peers(100).is_empty());
 }
+
+#[test]
+fn test_loopback_udp_beacon_skew_guard_feeds_discovery_cache() {
+    let mut rng = rand_core::OsRng;
+    let id = PeerIdentity::generate(&mut rng);
+    let receiver = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let recv_addr = receiver.local_addr().unwrap().to_string();
+
+    DiscoveryBeacon::new(&id, 9100, 1_000)
+        .send_beacon(&sender, &recv_addr)
+        .unwrap();
+    DiscoveryBeacon::new(&id, 9100, 20_000)
+        .send_beacon(&sender, &recv_addr)
+        .unwrap();
+
+    let mut cache = DiscoveryCache::new(5_000, 4);
+    let mut buf = [0u8; 1024];
+    let now_ms = 20_250;
+    for _ in 0..2 {
+        let (beacon, src) = DiscoveryBeacon::recv_beacon(&receiver, &mut buf).unwrap();
+        if beacon.verify_within_skew(now_ms, 1_000).is_ok() {
+            cache.upsert(
+                DiscoveredPeer {
+                    peer_id: beacon.announcement.peer_id.to_hex(),
+                    addr: src,
+                    tcp_port: beacon.tcp_port,
+                    timestamp_ms: beacon.announcement.timestamp_ms,
+                },
+                now_ms,
+            );
+        }
+    }
+
+    let active = cache.active_peers(21_000);
+    assert_eq!(active.len(), 1);
+    assert_eq!(active[0].timestamp_ms, 20_000);
+}
