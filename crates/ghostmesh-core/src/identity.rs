@@ -32,6 +32,11 @@ impl PeerId {
         if s.len() != 64 {
             return Err(IdentityError::InvalidLength);
         }
+        if !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(IdentityError::HexDecode(
+                "invalid hex character".to_string(),
+            ));
+        }
         let mut bytes = [0u8; 32];
         for (i, byte) in bytes.iter_mut().enumerate() {
             let chunk = &s[i * 2..i * 2 + 2];
