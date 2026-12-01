@@ -443,6 +443,15 @@ fn test_cli_verify_and_listen_send_edge_errors() {
     std::fs::write(&src, b"payload_extra").unwrap();
     assert_no_panic_fail(&["verify", m, s], "size mismatch");
     assert_no_panic_fail(&["listen", "not-an-addr"], "listen failed:");
+    assert_no_panic_fail(
+        &["listen", "127.0.0.1:0", "--announce", "not-an-addr"],
+        "listen failed:",
+    );
+    assert_no_panic_fail(
+        &["listen", "127.0.0.1:0", "--announce", "127.0.0.1:0"],
+        "listen failed:",
+    );
+    assert_no_panic_fail(&["listen", "127.0.0.1:0", "--out-dir", s], "listen failed:");
     let missing = base.join("none.bin");
     assert_no_panic_fail(
         &["send", "127.0.0.1:9", missing.to_str().unwrap()],
@@ -459,6 +468,22 @@ fn test_cli_rejects_bad_args_across_subcommands() {
         &["pack", "a", "extra"],
         &["verify", "a", "b", "extra"],
         &["listen", "127.0.0.1:0", "extra"],
+        &["listen"],
+        &["listen", "127.0.0.1:0", "--unknown"],
+        &["listen", "127.0.0.1:0", "--out-dir"],
+        &["listen", "127.0.0.1:0", "--out-dir", ""],
+        &["listen", "127.0.0.1:0", "--out-dir", "--allow-untrusted"],
+        &["listen", "127.0.0.1:0", "--out-dir", "a", "--out-dir", "b"],
+        &["listen", "127.0.0.1:0", "--announce"],
+        &["listen", "127.0.0.1:0", "--announce", ""],
+        &[
+            "listen",
+            "127.0.0.1:0",
+            "--announce",
+            "a:1",
+            "--announce",
+            "b:2",
+        ],
         &["send", "a", "b", "extra"],
         &["sim-sync", "extra"],
         &["live-demo", "extra"],
