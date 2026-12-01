@@ -81,6 +81,18 @@ impl<K: Ord + Clone, V: Clone> LwwMap<K, V> {
         self.entries.values().filter(|e| e.value.is_none()).count()
     }
 
+    /// Prunes tombstones strictly older than `cutoff`, returning the pruned count.
+    ///
+    /// Live entries and tombstones at or after `cutoff` are preserved. Only safe
+    /// once all peers have observed causal history up to `cutoff`, otherwise a
+    /// stale replica may re-introduce a compacted key on merge.
+    pub fn compact_tombstones_before(&mut self, cutoff: &HlcTimestamp) -> usize {
+        let before = self.entries.len();
+        self.entries
+            .retain(|_, entry| entry.value.is_some() || entry.timestamp >= *cutoff);
+        before - self.entries.len()
+    }
+
     pub fn merge(&mut self, other: Self) {
         for (key, remote_entry) in other.entries {
             if let Some(local_entry) = self.entries.get_mut(&key) {
