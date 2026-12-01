@@ -997,4 +997,45 @@ mod tests {
         }
         assert_eq!(rebuilt, map);
     }
+
+    fn loopback_node() -> MeshNode {
+        let mut rng = rand_core::OsRng;
+        MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap()
+    }
+
+    #[test]
+    fn shutdown_waits_for_concurrent_in_flight_workers() {
+        let node = Arc::new(loopback_node());
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        let worker_done = Arc::new(AtomicBool::new(false));
+        let (done_bg, slots) = (Arc::clone(&worker_done), Arc::clone(&node.active_peers));
+        slots.fetch_add(1, Ordering::SeqCst);
+        let handle = std::thread::spawn(move || {
+            let _ = rx.recv();
+            done_bg.store(true, Ordering::SeqCst);
+            slots.fetch_sub(1, Ordering::SeqCst);
+        });
+        node.workers.lock().unwrap().insert(999, (None, handle));
+        let n1 = Arc::clone(&node);
+        let t1 = std::thread::spawn(move || n1.shutdown());
+        let _ = (0..400).find(|_| {
+            if node.workers.lock().unwrap().is_empty() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+            false
+        });
+        let t2_done = Arc::new(AtomicBool::new(false));
+        let (t2_flag, n2) = (Arc::clone(&t2_done), Arc::clone(&node));
+        let t2 = std::thread::spawn(move || {
+            n2.shutdown();
+            t2_flag.store(true, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(40));
+        let early = t2_done.load(Ordering::SeqCst) && !worker_done.load(Ordering::SeqCst);
+        let _ = tx.send(());
+        t1.join().unwrap();
+        t2.join().unwrap();
+        assert!(!early && worker_done.load(Ordering::SeqCst) && node.active_peers() == 0);
+    }
 }
