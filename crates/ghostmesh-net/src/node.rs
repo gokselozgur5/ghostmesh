@@ -15,6 +15,7 @@ pub const MAX_CONCURRENT_PEERS: usize = 64;
 pub const MAX_PEER_RTTS: usize = 256;
 pub const MAX_PEER_DIGEST_PEERS: usize = 256;
 pub const MAX_PEER_DIGEST_KEYS: usize = 4096;
+pub const MAX_LWW_ENTRIES: usize = 4096;
 pub const MAX_ORSET_ENTRIES: usize = 2048;
 pub const MAX_SYNC_BATCH_BYTES: usize = 1024 * 1024;
 pub const ORSET_CHUNK_RAW_BYTES: usize = 256 * 1024;
@@ -537,6 +538,26 @@ fn merge_or_set_bounded(
 ) -> Result<(), NodeError> {
     validate_or_set(&incoming, max_entries)?;
     merge_or_set_guard(&mut lock_recover(target), incoming, max_entries)
+}
+
+fn merge_lww_guard(
+    guard: &mut LwwMap<String, String>,
+    incoming: LwwMap<String, String>,
+    max_entries: usize,
+) -> Result<(), NodeError> {
+    if incoming.entries().len() > max_entries {
+        return Err(NodeError::Protocol("oversized LWW state".into()));
+    }
+    let new_keys = incoming
+        .entries()
+        .keys()
+        .filter(|k| !guard.entries().contains_key(*k))
+        .count();
+    if guard.entries().len().saturating_add(new_keys) > max_entries {
+        return Err(NodeError::Protocol("LWW capacity exceeded".into()));
+    }
+    guard.merge(incoming);
+    Ok(())
 }
 
 fn recv_or_set_payload(enc: &mut EncryptedStream) -> Result<OrSet<String>, NodeError> {
@@ -1265,11 +1286,11 @@ impl MeshNode {
             if batch.entries().is_empty() && has_more {
                 return Err(NodeError::Protocol("empty SyncLwwResponse batch".into()));
             }
-            pulled_bytes += json_byte_len(&batch)?;
+            pulled_bytes = pulled_bytes.saturating_add(json_byte_len(&batch)?);
             if pulled_bytes > MAX_CRDT_SYNC_BYTES {
                 return Err(NodeError::Protocol("oversized LWW sync payload".into()));
             }
-            delta.merge(batch);
+            merge_lww_guard(&mut delta, batch, MAX_LWW_ENTRIES)?;
             if !has_more {
                 break;
             }
@@ -1285,7 +1306,7 @@ impl MeshNode {
         let my_delta = {
             let mut guard = lock_recover(&self.lww_map);
             let local_delta = lww_delta_against(&guard, &peer_known);
-            guard.merge(delta);
+            merge_lww_guard(&mut guard, delta, MAX_LWW_ENTRIES)?;
             local_delta
         };
         let batches = split_lww_map_batches(&my_delta, MAX_SYNC_BATCH_BYTES)?;
