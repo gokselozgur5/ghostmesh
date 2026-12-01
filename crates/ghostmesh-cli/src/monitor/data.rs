@@ -325,4 +325,16 @@ mod tests {
         let frame = render_frame(&st, 100);
         assert!(frame.contains("part.bin") && frame.contains("done.bin"));
     }
+
+    #[test]
+    fn repro_from_live_node_bounds_matrix_size() {
+        let mut rng = OsRng;
+        let node = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+        for i in 0..80 {
+            node.or_set.lock().unwrap().insert(format!("peer_{i:03}"));
+        }
+        let st = MonitorState::from_live_node(&node, 1, 10);
+        assert!(st.nodes.len() <= 64);
+        assert!(st.matrix.len() <= 64 && st.matrix.iter().all(|r| r.len() <= 64));
+    }
 }

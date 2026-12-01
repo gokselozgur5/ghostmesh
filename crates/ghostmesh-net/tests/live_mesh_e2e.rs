@@ -921,3 +921,58 @@ fn test_concurrent_shutdown_is_idempotent_and_drains_all_workers() {
     let probe = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
     assert!(probe.ping_peer(recv.local_addr()).is_err());
 }
+
+#[test]
+fn test_repro_unbounded_rtts_digests_and_orset() {
+    let mut rng = rand_core::OsRng;
+    let node = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = std::thread::spawn(move || {
+        for _ in 0..260 {
+            let (s, _) = listener.accept().unwrap();
+            let id = PeerIdentity::generate(&mut rand_core::OsRng);
+            let mut enc = server_handshake(s, &id, &mut rand_core::OsRng).unwrap();
+            if let NodeMessage::Ping { nonce } =
+                serde_json::from_slice(&enc.recv_encrypted().unwrap()).unwrap()
+            {
+                let p = serde_json::to_vec(&NodeMessage::Pong { nonce }).unwrap();
+                enc.send_encrypted(&p).unwrap();
+            }
+        }
+    });
+    for _ in 0..260 {
+        node.ping_peer(addr).unwrap();
+    }
+    srv.join().unwrap();
+    assert!(node.peer_rtts.lock().unwrap().len() <= 256);
+
+    let rogue = PeerIdentity::generate(&mut rng);
+    let pid = rogue.peer_id();
+    let mut enc = client_handshake(
+        TcpStream::connect(node.local_addr()).unwrap(),
+        &rogue,
+        &mut rng,
+    )
+    .unwrap();
+    let ts = HlcTimestamp::new(1, 0, pid);
+    let known: LwwDigest = (0..64).map(|i| (format!("k{i}"), ts)).collect();
+    let req = NodeMessage::SyncLwwRequest {
+        known,
+        has_more: false,
+    };
+    enc.send_encrypted(&serde_json::to_vec(&req).unwrap())
+        .unwrap();
+    let _ = enc.recv_encrypted().unwrap();
+    assert!(!node.peer_lww_digests.lock().unwrap().contains_key(&pid));
+
+    let mut big_or = OrSet::new(pid);
+    for i in 0..2049 {
+        big_or.insert(format!("e{i}"));
+    }
+    let resp = NodeMessage::SyncOrSetResponse { state: big_or };
+    enc.send_encrypted(&serde_json::to_vec(&resp).unwrap())
+        .unwrap();
+    assert!(enc.recv_encrypted().is_err());
+    assert_eq!(node.or_set.lock().unwrap().record_count(), 0);
+}
