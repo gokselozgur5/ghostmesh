@@ -33,3 +33,23 @@ fn announcement_sign_and_verify() {
         IdentityError::SignatureVerificationFailed
     );
 }
+
+#[test]
+fn from_hex_rejects_multibyte_utf8_without_panicking() {
+    let multibyte = format!("a{}b", "\u{00e9}".repeat(31));
+    assert_eq!(multibyte.len(), 64);
+    assert!(matches!(
+        PeerId::from_hex(&multibyte),
+        Err(IdentityError::HexDecode(_))
+    ));
+}
+
+#[test]
+fn from_hex_rejects_leading_plus_sign() {
+    let plus_prefixed = "+0".repeat(32);
+    assert_eq!(plus_prefixed.len(), 64);
+    assert!(matches!(
+        PeerId::from_hex(&plus_prefixed),
+        Err(IdentityError::HexDecode(_))
+    ));
+}

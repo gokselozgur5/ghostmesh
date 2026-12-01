@@ -105,3 +105,22 @@ fn set_private_perms(path: &Path) -> Result<(), String> {
 fn set_private_perms(_path: &Path) -> Result<(), String> {
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::decode_seed_hex;
+
+    #[test]
+    fn decode_seed_hex_rejects_multibyte_utf8_without_panicking() {
+        let multibyte = format!("a{}b", "\u{00e9}".repeat(31));
+        assert_eq!(multibyte.len(), 64);
+        assert!(decode_seed_hex(&multibyte).is_err());
+    }
+
+    #[test]
+    fn decode_seed_hex_rejects_leading_plus_sign() {
+        let plus_prefixed = "+0".repeat(32);
+        assert_eq!(plus_prefixed.len(), 64);
+        assert!(decode_seed_hex(&plus_prefixed).is_err());
+    }
+}
