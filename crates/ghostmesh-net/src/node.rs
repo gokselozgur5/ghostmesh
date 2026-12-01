@@ -1038,4 +1038,25 @@ mod tests {
         t2.join().unwrap();
         assert!(!early && worker_done.load(Ordering::SeqCst) && node.active_peers() == 0);
     }
+
+    #[test]
+    fn shutdown_and_accept_loop_survive_poisoned_workers_lock() {
+        let node = loopback_node();
+        let w = Arc::clone(&node.workers);
+        let _ = std::thread::spawn(move || {
+            let _g = w.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        let probe = loopback_node();
+        let first_ok = probe.ping_peer(node.local_addr()).is_ok();
+        let second_ok = probe.ping_peer(node.local_addr()).is_ok();
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| node.shutdown()));
+        if res.is_err() {
+            node.shutdown.store(true, Ordering::SeqCst);
+            std::mem::forget(node);
+            panic!("shutdown panicked on poisoned workers lock");
+        }
+        assert!(first_ok && second_ok, "accept loop exited on poisoned lock");
+    }
 }
