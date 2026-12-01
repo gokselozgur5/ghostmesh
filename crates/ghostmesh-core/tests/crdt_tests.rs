@@ -216,3 +216,39 @@ fn or_set_self_rehydration_and_near_max_poisoning() {
         Err(OrSetError::SequenceExhausted)
     );
 }
+
+#[test]
+fn or_set_prunes_shadowed_adds_and_compacts_tombstones() {
+    let mut set = OrSet::new(PeerId([1u8; 32]));
+    set.insert("live".to_string());
+    let mut stale = OrSet::new(PeerId([2u8; 32]));
+    for _ in 0..25 {
+        set.insert("ephemeral".to_string());
+        stale.merge(set.clone());
+        set.remove(&"ephemeral".to_string());
+    }
+    assert_eq!(set.record_count(), 1);
+    assert_eq!(set.tombstone_count(), 25);
+
+    set.merge(stale);
+    assert_eq!(set.record_count(), 1);
+    assert!(!set.contains(&"ephemeral".to_string()));
+
+    assert_eq!(set.compact(), 25);
+    assert_eq!(set.tombstone_count(), 0);
+    assert_eq!(set.record_count(), 1);
+    assert_eq!(set.next_seq(), 26);
+    assert!(set.contains(&"live".to_string()));
+    assert_eq!(set.insert("after".to_string()).seq, 27);
+}
+
+#[test]
+fn or_set_skips_colliding_tombstone_tags_on_insert() {
+    let mut local = OrSet::new(PeerId([1u8; 32]));
+    let cap = u64::MAX / 2;
+    let t1 = DeVal::Seq(vec![de_peer(1), DeVal::U64(cap)]);
+    let t2 = DeVal::Seq(vec![de_peer(1), DeVal::U64(cap + 1)]);
+    local.merge(de_orset(vec![], vec![t1, t2], 0, 2));
+    assert_eq!(local.insert("ok".to_string()).seq, cap + 2);
+    assert!(local.contains(&"ok".to_string()));
+}
