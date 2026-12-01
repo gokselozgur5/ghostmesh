@@ -435,3 +435,46 @@ fn test_repro_leaked_transfer_dos_and_unknown_chunk_ack() {
         .send_file_to(recv.local_addr(), "legit.bin", b"ok")
         .unwrap();
 }
+
+#[test]
+fn test_concurrent_peers_isolate_same_filename_transfers() {
+    let mut rng = rand_core::OsRng;
+    let recv = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let id_b = PeerIdentity::generate(&mut rng);
+    let node_c = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let (data_b, data_c) = (vec![0xB1u8; 80 * 1024], vec![0xC2u8; 80 * 1024]);
+    let man_b = ChunkManifest::build("shared.bin".into(), &data_b, 64 * 1024).unwrap();
+    let stream = TcpStream::connect(recv.local_addr()).unwrap();
+    let mut sb = client_handshake(stream, &id_b, &mut rng).unwrap();
+    let tx = |s: &mut ghostmesh_net::handshake::EncryptedStream, m: &NodeMessage| {
+        s.send_encrypted(&serde_json::to_vec(m).unwrap()).unwrap();
+        let _ = s.recv_encrypted().unwrap();
+    };
+    let send_part = |s: &mut _, idx: usize| {
+        let ch = &man_b.chunks[idx];
+        let off = ch.offset as usize;
+        let data = data_b[off..off + ch.length].to_vec();
+        let msg = NodeMessage::SendFileChunk {
+            file_name: "shared.bin".into(),
+            chunk_index: idx,
+            data,
+        };
+        tx(s, &msg);
+    };
+
+    tx(
+        &mut sb,
+        &NodeMessage::SendFileManifest {
+            manifest: man_b.clone(),
+        },
+    );
+    send_part(&mut sb, 0);
+    node_c
+        .send_file_to(recv.local_addr(), "shared.bin", &data_c)
+        .unwrap();
+    assert_eq!(recv.completed_files.lock().unwrap()["shared.bin"], data_c);
+
+    send_part(&mut sb, 1);
+    assert_eq!(recv.completed_files.lock().unwrap()["shared.bin"], data_b);
+    assert!(recv.transfer_states.lock().unwrap().is_empty());
+}
