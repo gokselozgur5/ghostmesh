@@ -90,6 +90,29 @@ use std::thread::JoinHandle;
 
 type WorkerEntry = (Option<TcpStream>, JoinHandle<()>);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AcceptErrorAction {
+    Continue,
+    Backoff,
+    Break,
+}
+
+fn classify_accept_error(err: &io::Error) -> AcceptErrorAction {
+    match err.kind() {
+        io::ErrorKind::Interrupted
+        | io::ErrorKind::ConnectionAborted
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::TimedOut => AcceptErrorAction::Continue,
+        io::ErrorKind::WouldBlock | io::ErrorKind::OutOfMemory | io::ErrorKind::ResourceBusy => {
+            AcceptErrorAction::Backoff
+        }
+        _ if cfg!(unix) && matches!(err.raw_os_error(), Some(23 | 24)) => {
+            AcceptErrorAction::Backoff
+        }
+        _ => AcceptErrorAction::Break,
+    }
+}
+
 struct WorkerGuard {
     id: u64,
     slots: Arc<AtomicUsize>,
@@ -527,10 +550,15 @@ impl MeshNode {
                         &mut spawn_worker,
                     );
                 }
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(15));
-                }
-                Err(_) => break,
+                Err(ref e) => match classify_accept_error(e) {
+                    AcceptErrorAction::Continue => continue,
+                    AcceptErrorAction::Backoff => {
+                        if !shutdown.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
+                    }
+                    AcceptErrorAction::Break => break,
+                },
             }
         }
     }
