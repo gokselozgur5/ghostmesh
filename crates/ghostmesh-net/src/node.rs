@@ -190,9 +190,17 @@ fn record_peer_digest(digests: &Mutex<PeerDigests>, peer: PeerId, incoming: &Lww
     }
 }
 
+fn send_msg(enc: &mut EncryptedStream, msg: &NodeMessage) -> Result<(), NodeError> {
+    enc.send_encrypted(&serde_json::to_vec(msg)?)?;
+    Ok(())
+}
+
+fn recv_msg(enc: &mut EncryptedStream) -> Result<NodeMessage, NodeError> {
+    Ok(serde_json::from_slice(&enc.recv_encrypted()?)?)
+}
+
 fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
-    let msg: NodeMessage = serde_json::from_slice(&enc.recv_encrypted()?)?;
-    match msg {
+    match recv_msg(enc)? {
         NodeMessage::Ack => Ok(()),
         _ => Err(NodeError::Protocol("expected Ack".into())),
     }
@@ -450,23 +458,21 @@ impl MeshNode {
                 NodeMessage::SyncLwwRequest { known } => {
                     record_peer_digest(&peer_digests, remote_peer, &known);
                     let delta = lww_delta_against(&lww_map.lock().unwrap(), &known);
-                    let resp = NodeMessage::SyncLwwResponse { delta };
-                    enc.send_encrypted(&serde_json::to_vec(&resp)?)?;
+                    send_msg(enc, &NodeMessage::SyncLwwResponse { delta })?;
                 }
                 NodeMessage::SyncLwwResponse { delta } => {
                     let summary = lww_summary(&delta);
                     lww_map.lock().unwrap().merge(delta);
                     record_peer_digest(&peer_digests, remote_peer, &summary);
-                    enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
+                    send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SyncOrSetRequest => {
                     let state = or_set.lock().unwrap().clone();
-                    let resp = NodeMessage::SyncOrSetResponse { state };
-                    enc.send_encrypted(&serde_json::to_vec(&resp)?)?;
+                    send_msg(enc, &NodeMessage::SyncOrSetResponse { state })?;
                 }
                 NodeMessage::SyncOrSetResponse { state } => {
                     or_set.lock().unwrap().merge(state);
-                    enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
+                    send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SendFileManifest { manifest } => {
                     manifest.validate(MAX_TRANSFER_BYTES)?;
@@ -480,7 +486,7 @@ impl MeshNode {
                             Vec::new(),
                             limits,
                         );
-                        enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
+                        send_msg(enc, &NodeMessage::Ack)?;
                     } else {
                         let key = (remote_peer, name.clone());
                         let mut states = transfer_states.lock().unwrap();
@@ -492,7 +498,7 @@ impl MeshNode {
                         }
                         states.insert(key, TransferState::new(manifest)?);
                         transfer_guard.names.insert(name);
-                        enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
+                        send_msg(enc, &NodeMessage::Ack)?;
                     }
                 }
                 NodeMessage::SendFileChunk {
@@ -511,12 +517,9 @@ impl MeshNode {
                     )? {
                         transfer_guard.names.remove(&file_name);
                     }
-                    enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ack)?)?;
+                    send_msg(enc, &NodeMessage::Ack)?;
                 }
-                NodeMessage::Ping { nonce } => {
-                    let resp = NodeMessage::Pong { nonce };
-                    enc.send_encrypted(&serde_json::to_vec(&resp)?)?;
-                }
+                NodeMessage::Ping { nonce } => send_msg(enc, &NodeMessage::Pong { nonce })?,
                 NodeMessage::TransferComplete { .. }
                 | NodeMessage::Pong { .. }
                 | NodeMessage::Ack => {}
@@ -551,9 +554,8 @@ impl MeshNode {
         let mut enc = self.connect_peer(peer_addr)?;
         let peer = enc.remote_peer();
         let known = lww_summary(&self.lww_map.lock().unwrap());
-        enc.send_encrypted(&serde_json::to_vec(&NodeMessage::SyncLwwRequest { known })?)?;
-        let resp: NodeMessage = serde_json::from_slice(&enc.recv_encrypted()?)?;
-        let delta = match resp {
+        send_msg(&mut enc, &NodeMessage::SyncLwwRequest { known })?;
+        let delta = match recv_msg(&mut enc)? {
             NodeMessage::SyncLwwResponse { delta } => delta,
             _ => return Err(NodeError::Protocol("expected SyncLwwResponse".into())),
         };
@@ -566,8 +568,7 @@ impl MeshNode {
             local_delta
         };
         let pushed_summary = lww_summary(&my_delta);
-        let push_msg = NodeMessage::SyncLwwResponse { delta: my_delta };
-        enc.send_encrypted(&serde_json::to_vec(&push_msg)?)?;
+        send_msg(&mut enc, &NodeMessage::SyncLwwResponse { delta: my_delta })?;
         expect_ack(&mut enc)?;
         record_peer_digest(&self.peer_lww_digests, peer, &pushed_summary);
         Ok(())
@@ -576,9 +577,8 @@ impl MeshNode {
     /// Synchronizes OrSet state bidirectionally with the peer at `peer_addr`.
     pub fn sync_or_set_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
         let mut enc = self.connect_peer(peer_addr)?;
-        enc.send_encrypted(&serde_json::to_vec(&NodeMessage::SyncOrSetRequest)?)?;
-        let resp: NodeMessage = serde_json::from_slice(&enc.recv_encrypted()?)?;
-        let remote_state = match resp {
+        send_msg(&mut enc, &NodeMessage::SyncOrSetRequest)?;
+        let remote_state = match recv_msg(&mut enc)? {
             NodeMessage::SyncOrSetResponse { state } => state,
             _ => return Err(NodeError::Protocol("expected SyncOrSetResponse".into())),
         };
@@ -588,8 +588,10 @@ impl MeshNode {
             guard.merge(remote_state);
             local
         };
-        let push_msg = NodeMessage::SyncOrSetResponse { state: my_state };
-        enc.send_encrypted(&serde_json::to_vec(&push_msg)?)?;
+        send_msg(
+            &mut enc,
+            &NodeMessage::SyncOrSetResponse { state: my_state },
+        )?;
         expect_ack(&mut enc)?;
         Ok(())
     }
@@ -603,10 +605,12 @@ impl MeshNode {
         let manifest = ChunkManifest::build(file_name.to_string(), bytes, 64 * 1024)?;
         let mut enc = self.connect_peer(peer_addr)?;
 
-        let manifest_msg = NodeMessage::SendFileManifest {
-            manifest: manifest.clone(),
-        };
-        enc.send_encrypted(&serde_json::to_vec(&manifest_msg)?)?;
+        send_msg(
+            &mut enc,
+            &NodeMessage::SendFileManifest {
+                manifest: manifest.clone(),
+            },
+        )?;
         expect_ack(&mut enc)?;
 
         for chunk_info in &manifest.chunks {
@@ -618,7 +622,7 @@ impl MeshNode {
                 chunk_index: chunk_info.index,
                 data: chunk_data,
             };
-            enc.send_encrypted(&serde_json::to_vec(&chunk_msg)?)?;
+            send_msg(&mut enc, &chunk_msg)?;
             expect_ack(&mut enc)?;
         }
         Ok(())
@@ -630,8 +634,8 @@ impl MeshNode {
         let remote_peer = enc.remote_peer();
         let nonce = rand_core::RngCore::next_u64(&mut rand_core::OsRng);
         let started = Instant::now();
-        enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ping { nonce })?)?;
-        let resp: NodeMessage = serde_json::from_slice(&enc.recv_encrypted()?)?;
+        send_msg(&mut enc, &NodeMessage::Ping { nonce })?;
+        let resp = recv_msg(&mut enc)?;
         let rtt_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
         match resp {
             NodeMessage::Pong { nonce: reply } if reply == nonce => {}
