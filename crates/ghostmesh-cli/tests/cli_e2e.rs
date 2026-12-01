@@ -631,3 +631,42 @@ fn test_cli_listen_out_dir_persists_received_file() {
     assert_eq!(std::fs::read(&dest).unwrap(), payload);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_cli_listen_announce_emits_valid_discovery_beacon() {
+    use ghostmesh_net::discovery::DiscoveryBeacon;
+    use std::io::BufRead;
+    use std::net::{SocketAddr, UdpSocket};
+
+    let base = std::env::temp_dir().join(format!("ghostmesh_announce_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let cfg = base.join("cfg");
+    let expected_pid = init_peer(&cfg);
+
+    let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+    udp.set_read_timeout(Some(std::time::Duration::from_secs(3)))
+        .unwrap();
+    let udp_addr = udp.local_addr().unwrap().to_string();
+
+    let (mut child, mut reader, tcp_str) =
+        spawn_listen_args(&cfg, &["--allow-untrusted", "--announce", &udp_addr]);
+    let tcp_addr: SocketAddr = tcp_str.parse().unwrap();
+    let mut pid_line = String::new();
+    reader.read_line(&mut pid_line).unwrap();
+    assert_eq!(
+        pid_line.trim().strip_prefix("Node PeerId: ").unwrap(),
+        expected_pid
+    );
+
+    let mut buf = [0u8; 4096];
+    let (b1, _) = DiscoveryBeacon::recv_beacon(&udp, &mut buf).unwrap();
+    let (b2, _) = DiscoveryBeacon::recv_beacon(&udp, &mut buf).unwrap();
+    let _ = (child.kill(), child.wait());
+
+    assert_eq!(b1.announcement.peer_id.to_hex(), expected_pid);
+    assert_eq!(b1.tcp_port, tcp_addr.port());
+    assert_eq!(b2.announcement.peer_id.to_hex(), expected_pid);
+    assert_eq!(b2.tcp_port, tcp_addr.port());
+    assert!(b2.announcement.timestamp_ms >= b1.announcement.timestamp_ms);
+    let _ = std::fs::remove_dir_all(&base);
+}
