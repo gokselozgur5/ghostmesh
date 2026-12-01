@@ -670,3 +670,46 @@ fn test_cli_listen_announce_emits_valid_discovery_beacon() {
     assert!(b2.announcement.timestamp_ms >= b1.announcement.timestamp_ms);
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_cli_pack_and_verify_multichunk_and_corruption() {
+    let base =
+        std::env::temp_dir().join(format!("ghostmesh_multichunk_e2e_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let (src, mf) = (base.join("multi.bin"), base.join("multi.json"));
+    let payload: Vec<u8> = (0..131_393usize).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&src, &payload).unwrap();
+
+    let (s, m) = (src.to_str().unwrap(), mf.to_str().unwrap());
+    let pack = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(["pack", s])
+        .output()
+        .unwrap();
+    assert!(pack.status.success());
+    let manifest_val: serde_json::Value = serde_json::from_slice(&pack.stdout).unwrap();
+    assert_eq!(manifest_val["total_size"], 131_393);
+    assert_eq!(manifest_val["chunks"].as_array().unwrap().len(), 3);
+    std::fs::write(&mf, &pack.stdout).unwrap();
+
+    let ok = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(["verify", m, s])
+        .output()
+        .unwrap();
+    assert!(ok.status.success());
+    assert!(String::from_utf8_lossy(&ok.stdout).contains("OK: File matches manifest root hash"));
+
+    let mut corrupt = payload.clone();
+    corrupt[70_000] ^= 0xFF;
+    std::fs::write(&src, &corrupt).unwrap();
+    assert_no_panic_fail(&["verify", m, s], "chunk 1 verification");
+
+    std::fs::write(&src, &payload[..payload.len() - 1]).unwrap();
+    assert_no_panic_fail(&["verify", m, s], "size mismatch");
+
+    let mut extra = payload;
+    extra.push(0x42);
+    std::fs::write(&src, &extra).unwrap();
+    assert_no_panic_fail(&["verify", m, s], "size mismatch");
+    let _ = std::fs::remove_dir_all(&base);
+}
