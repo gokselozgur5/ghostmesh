@@ -685,3 +685,60 @@ fn test_repro_oversized_crdt_sync_exceeds_frame_limit() {
     assert_eq!(node_a.or_set.lock().unwrap().elements().len(), 520);
     assert_eq!(node_b.or_set.lock().unwrap().elements().len(), 520);
 }
+
+#[test]
+fn test_oversized_lww_digest_request_paginates_and_guards_continuation() {
+    let mut rng = rand_core::OsRng;
+    let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let pad = "k".repeat(1024);
+    for i in 0..2400 {
+        let ts = HlcTimestamp::new(100 + i, 0, node_a.peer_id());
+        node_a
+            .lww_map
+            .lock()
+            .unwrap()
+            .set(format!("{i:04}_{pad}"), "v".into(), ts);
+    }
+    let ts_b = HlcTimestamp::new(5000, 0, node_b.peer_id());
+    node_b
+        .lww_map
+        .lock()
+        .unwrap()
+        .set("fresh_b".into(), "ok".into(), ts_b);
+    node_a.sync_lww_with(node_b.local_addr()).unwrap();
+    assert_eq!(
+        node_a
+            .lww_map
+            .lock()
+            .unwrap()
+            .get(&"fresh_b".to_string())
+            .map(String::as_str),
+        Some("ok")
+    );
+    assert_eq!(node_b.lww_map.lock().unwrap().entries().len(), 2401);
+
+    let probe = PeerIdentity::generate(&mut rng);
+    for first in [
+        NodeMessage::SyncLwwRequest {
+            known: LwwDigest::from([("k".into(), ts_b)]),
+            has_more: true,
+        },
+        NodeMessage::SyncOrSetChunk {
+            data: vec![1, 2, 3],
+            has_more: true,
+        },
+    ] {
+        let s = TcpStream::connect(node_b.local_addr()).unwrap();
+        let mut enc = client_handshake(s, &probe, &mut rng).unwrap();
+        enc.send_encrypted(&serde_json::to_vec(&first).unwrap())
+            .unwrap();
+        assert!(matches!(
+            serde_json::from_slice(&enc.recv_encrypted().unwrap()).unwrap(),
+            NodeMessage::Ack
+        ));
+        enc.send_encrypted(&serde_json::to_vec(&NodeMessage::Ping { nonce: 9 }).unwrap())
+            .unwrap();
+        assert!(enc.recv_encrypted().is_err());
+    }
+}
