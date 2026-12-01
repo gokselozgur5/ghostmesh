@@ -158,6 +158,10 @@ impl ChunkManifest {
             ));
         }
 
+        if self.chunk_size == 0 {
+            return Err(TransferError::CorruptChunkList);
+        }
+
         if self.total_size == 0 {
             if !self.chunks.is_empty() {
                 return Err(TransferError::CorruptChunkList);
@@ -169,17 +173,27 @@ impl ChunkManifest {
         }
 
         let mut current_offset: u64 = 0;
+        let mut root_hasher = blake3::Hasher::new();
+        let last_idx = self.chunks.len().saturating_sub(1);
         for (i, chunk) in self.chunks.iter().enumerate() {
-            if chunk.index != i || chunk.offset != current_offset || chunk.length == 0 {
+            let valid_len = chunk.length > 0
+                && chunk.length <= self.chunk_size
+                && (i == last_idx || chunk.length == self.chunk_size);
+            if chunk.index != i || chunk.offset != current_offset || !valid_len {
                 return Err(TransferError::CorruptChunkList);
             }
             current_offset = current_offset
                 .checked_add(chunk.length as u64)
                 .ok_or(TransferError::CorruptChunkList)?;
+            root_hasher.update(&chunk.hash);
         }
 
         if current_offset != self.total_size {
             return Err(TransferError::CorruptChunkList);
+        }
+
+        if *root_hasher.finalize().as_bytes() != self.root_hash {
+            return Err(TransferError::RootHashMismatch);
         }
 
         Ok(())
