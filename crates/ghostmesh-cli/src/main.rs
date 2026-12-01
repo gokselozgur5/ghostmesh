@@ -6,14 +6,21 @@ pub mod ops;
 use std::env;
 
 fn main() {
-    let args: Vec<String> = env::args().collect();
+    let args: Vec<String> = env::args_os()
+        .map(|arg| {
+            arg.into_string().unwrap_or_else(|_| {
+                eprintln!("invalid non-UTF-8 CLI argument");
+                std::process::exit(1);
+            })
+        })
+        .collect();
     if args.len() < 2 {
         ops::print_usage();
         return;
     }
 
     match args[1].as_str() {
-        "init" => ops::run_init(args.iter().any(|a| a == "--force")),
+        "init" => run_init_cmd(&args[2..]),
         "trust" => {
             if args.len() < 3 {
                 eprintln!("Usage: ghostmesh trust <peer_id_hex>");
@@ -21,8 +28,14 @@ fn main() {
             }
             ops::run_trust(&args[2]);
         }
-        "keygen" => ops::run_keygen(),
-        "sim-sync" => ops::run_sim_sync(),
+        "keygen" => {
+            expect_no_args(&args[2..], "ghostmesh keygen");
+            ops::run_keygen();
+        }
+        "sim-sync" => {
+            expect_no_args(&args[2..], "ghostmesh sim-sync");
+            ops::run_sim_sync();
+        }
         "pack" => {
             if args.len() < 3 {
                 eprintln!("Usage: ghostmesh pack <file>");
@@ -37,7 +50,10 @@ fn main() {
             }
             ops::run_verify(&args[2], &args[3]);
         }
-        "live-demo" => ops::run_live_demo(),
+        "live-demo" => {
+            expect_no_args(&args[2..], "ghostmesh live-demo");
+            ops::run_live_demo();
+        }
         "listen" => {
             if args.len() < 3 {
                 eprintln!("Usage: ghostmesh listen <addr>");
@@ -103,6 +119,23 @@ fn run_discover_cmd(args: &[String]) {
 fn usage_exit(usage: &str) -> ! {
     eprintln!("Usage: {usage}");
     std::process::exit(1);
+}
+
+fn expect_no_args(args: &[String], usage: &str) {
+    if !args.is_empty() {
+        usage_exit(usage);
+    }
+}
+
+fn run_init_cmd(args: &[String]) {
+    let mut force = false;
+    for arg in args {
+        match arg.as_str() {
+            "--force" => force = true,
+            _ => usage_exit("ghostmesh init [--force]"),
+        }
+    }
+    ops::run_init(force);
 }
 
 fn run_sync_cmd(args: &[String]) {
