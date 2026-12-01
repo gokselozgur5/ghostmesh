@@ -215,26 +215,12 @@ fn spawn_listen(
     std::io::BufReader<std::process::ChildStdout>,
     String,
 ) {
-    use std::io::{BufRead, BufReader};
-    let mut args = vec!["listen", "127.0.0.1:0"];
-    if allow_untrusted {
-        args.push("--allow-untrusted");
-    }
-    let mut c = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
-        .args(args)
-        .env("GHOSTMESH_CONFIG_DIR", dir)
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("spawn listen");
-    let mut r = BufReader::new(c.stdout.take().unwrap());
-    let mut line = String::new();
-    r.read_line(&mut line).unwrap();
-    let addr = line
-        .trim()
-        .strip_prefix("Listening on ")
-        .unwrap()
-        .to_string();
-    (c, r, addr)
+    let extra: &[&str] = if allow_untrusted {
+        &["--allow-untrusted"]
+    } else {
+        &[]
+    };
+    spawn_listen_args(dir, extra)
 }
 
 #[test]
@@ -587,5 +573,61 @@ fn test_cli_empty_store_unreadable_and_allow_untrusted() {
         .env_remove("GHOSTMESH_CONFIG_DIR")
         .env_remove("HOME");
     assert_listen_fails_closed(no_home, "allow-untrusted without HOME");
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+fn spawn_listen_args(
+    dir: &std::path::Path,
+    extra: &[&str],
+) -> (
+    std::process::Child,
+    std::io::BufReader<std::process::ChildStdout>,
+    String,
+) {
+    use std::io::{BufRead, BufReader};
+    let mut args = vec!["listen", "127.0.0.1:0"];
+    args.extend_from_slice(extra);
+    let mut c = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
+        .args(args)
+        .env("GHOSTMESH_CONFIG_DIR", dir)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn listen");
+    let mut r = BufReader::new(c.stdout.take().unwrap());
+    let mut line = String::new();
+    r.read_line(&mut line).unwrap();
+    let addr = line.trim().strip_prefix("Listening on ").unwrap().into();
+    (c, r, addr)
+}
+
+#[test]
+fn test_cli_listen_out_dir_persists_received_file() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_outdir_e2e_{}", std::process::id()));
+    let (a, b, out, src) = (
+        base.join("a"),
+        base.join("b"),
+        base.join("out"),
+        base.join("report.bin"),
+    );
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let payload = vec![0xABu8; 70_000];
+    std::fs::write(&src, &payload).unwrap();
+    let (pid_a, pid_b) = (init_peer(&a), init_peer(&b));
+    assert!(run_cfg(&a, &["trust", &pid_b]).status.success());
+    assert!(run_cfg(&b, &["trust", &pid_a]).status.success());
+
+    let (mut child, _r, addr) = spawn_listen_args(&a, &["--out-dir", out.to_str().unwrap()]);
+    let sent = run_cfg(&b, &["send", &addr, src.to_str().unwrap()]);
+    assert!(sent.status.success());
+    let dest = out.join("report.bin");
+    for _ in 0..40 {
+        if std::fs::read(&dest).ok().as_ref() == Some(&payload) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let _ = (child.kill(), child.wait());
+    assert_eq!(std::fs::read(&dest).unwrap(), payload);
     let _ = std::fs::remove_dir_all(&base);
 }
