@@ -95,3 +95,33 @@ fn test_live_chunked_encrypted_file_transfer() {
         .expect("file not found in receiver");
     assert_eq!(received_bytes, &original_bytes);
 }
+
+#[test]
+fn test_two_node_orset_sync_and_add_wins() {
+    let mut rng = rand_core::OsRng;
+    let node_a = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let node_b = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+
+    node_a.or_set.lock().unwrap().insert("alpha".into());
+    node_a.or_set.lock().unwrap().insert("shared".into());
+    node_b.or_set.lock().unwrap().insert("beta".into());
+
+    node_a.sync_or_set_with(node_b.local_addr()).unwrap();
+
+    let elems_a = node_a.or_set.lock().unwrap().elements();
+    let elems_b = node_b.or_set.lock().unwrap().elements();
+    assert_eq!(elems_a, elems_b);
+    assert!(elems_a.contains("alpha") && elems_a.contains("beta") && elems_a.contains("shared"));
+
+    node_b.or_set.lock().unwrap().remove(&"alpha".to_string());
+    node_b.or_set.lock().unwrap().remove(&"shared".to_string());
+    node_a.or_set.lock().unwrap().insert("shared".into());
+
+    node_a.sync_or_set_with(node_b.local_addr()).unwrap();
+
+    let final_a = node_a.or_set.lock().unwrap().elements();
+    let final_b = node_b.or_set.lock().unwrap().elements();
+    assert_eq!(final_a, final_b);
+    assert!(!final_a.contains("alpha"));
+    assert!(final_a.contains("beta") && final_a.contains("shared"));
+}
