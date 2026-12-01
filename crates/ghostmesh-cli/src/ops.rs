@@ -20,8 +20,8 @@ pub fn print_usage() {
     println!("  pack <file>                  Create BLAKE3 chunked manifest for file");
     println!("  verify <manifest> <source>   Verify file integrity against manifest");
     println!("  live-demo                    Run live encrypted 2-node CRDT + file transfer demo");
-    println!("  listen <addr>                Listen as a live mesh node on address");
-    println!("  send <addr> <file>           Send file to remote mesh node over encrypted link");
+    println!("  listen <addr> [--allow-untrusted]               Listen as a live mesh node");
+    println!("  send <addr> <file> [--allow-untrusted]          Send file over encrypted link");
     println!("  tui [--demo] [--ticks N]     Launch live mesh TUI (alias: monitor)");
     println!("  discover [--timeout-ms N] [--json]  Discover LAN peers via UDP beacons");
     println!("  sync <dir> [--json]          Scan directory into manifests and CRDT state");
@@ -244,25 +244,33 @@ pub fn run_live_demo() {
 
 use std::net::ToSocketAddrs;
 
-fn bind_configured_node(bind_addr: &str) -> Result<MeshNode, String> {
+fn bind_configured_node(bind_addr: &str, allow_untrusted: bool) -> Result<MeshNode, String> {
     let dir = crate::config::config_dir()?;
     let mut rng = OsRng;
     let identity =
         crate::config::load_identity(&dir)?.unwrap_or_else(|| PeerIdentity::generate(&mut rng));
-    let trusted = crate::config::load_trusted_peers(&dir)?;
-    MeshNode::bind_with_trusted(identity, bind_addr, Some(trusted))
-        .map_err(|e| format!("bind: {e}"))
+    let trusted = if allow_untrusted {
+        None
+    } else {
+        Some(crate::config::load_trusted_peers(&dir)?)
+    };
+    MeshNode::bind_with_trusted(identity, bind_addr, trusted).map_err(|e| format!("bind: {e}"))
 }
 
-pub fn run_listen(addr_str: &str) {
-    let node = bind_configured_node(addr_str).unwrap_or_else(|e| exit_err("listen", e));
+pub fn run_listen(addr_str: &str, allow_untrusted: bool) {
+    let node =
+        bind_configured_node(addr_str, allow_untrusted).unwrap_or_else(|e| exit_err("listen", e));
     println!("Listening on {}", node.local_addr());
     println!("Node PeerId: {}", node.peer_id());
     println!("Node is active. Waiting for incoming connections...");
     std::thread::park();
 }
 
-fn send_file(addr_str: &str, path: &Path) -> Result<(std::net::SocketAddr, String, usize), String> {
+fn send_file(
+    addr_str: &str,
+    path: &Path,
+    allow_untrusted: bool,
+) -> Result<(std::net::SocketAddr, String, usize), String> {
     let name = utf8_file_name(path)?;
     let addr = addr_str
         .to_socket_addrs()
@@ -270,15 +278,15 @@ fn send_file(addr_str: &str, path: &Path) -> Result<(std::net::SocketAddr, Strin
         .next()
         .ok_or_else(|| format!("resolve addr '{addr_str}'"))?;
     let bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-    let node = bind_configured_node("127.0.0.1:0")?;
+    let node = bind_configured_node("127.0.0.1:0", allow_untrusted)?;
     node.send_file_to(addr, &name, &bytes)
         .map_err(|e| e.to_string())?;
     Ok((addr, name, bytes.len()))
 }
 
-pub fn run_send(addr_str: &str, file_path: &str) {
-    let (addr, name, len) =
-        send_file(addr_str, Path::new(file_path)).unwrap_or_else(|e| exit_err("send", e));
+pub fn run_send(addr_str: &str, file_path: &str, allow_untrusted: bool) {
+    let (addr, name, len) = send_file(addr_str, Path::new(file_path), allow_untrusted)
+        .unwrap_or_else(|e| exit_err("send", e));
     println!("Successfully sent {name} ({len} bytes) to {addr}");
 }
 

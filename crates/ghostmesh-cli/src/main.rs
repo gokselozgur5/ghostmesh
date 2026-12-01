@@ -40,10 +40,17 @@ fn main() {
             expect_no_args(&args[2..], "ghostmesh live-demo");
             ops::run_live_demo();
         }
-        "listen" => ops::run_listen(expect_one_arg(&args[2..], "ghostmesh listen <addr>")),
+        "listen" => {
+            let ([addr], allow) =
+                take_allow_untrusted(&args[2..], "ghostmesh listen <addr> [--allow-untrusted]");
+            ops::run_listen(addr, allow);
+        }
         "send" => {
-            let (addr, file) = expect_two_args(&args[2..], "ghostmesh send <addr> <file>");
-            ops::run_send(addr, file);
+            let ([addr, file], allow) = take_allow_untrusted(
+                &args[2..],
+                "ghostmesh send <addr> <file> [--allow-untrusted]",
+            );
+            ops::run_send(addr, file, allow);
         }
         "tui" | "monitor" => run_tui_cmd(&args[2..]),
         "discover" => run_discover_cmd(&args[2..]),
@@ -142,4 +149,22 @@ fn run_sync_cmd(args: &[String]) {
         }
     }
     ops::run_sync(dir.unwrap_or_else(|| usage_exit(USAGE)), json);
+}
+
+fn take_allow_untrusted<'a, const N: usize>(
+    args: &'a [String],
+    usage: &str,
+) -> ([&'a str; N], bool) {
+    let (mut pos, mut allow) = (Vec::new(), false);
+    for arg in args {
+        if arg == "--allow-untrusted" {
+            allow = true;
+        } else if arg.starts_with('-') {
+            usage_exit(usage);
+        } else {
+            pos.push(arg.as_str());
+        }
+    }
+    let arr: [&str; N] = pos.try_into().unwrap_or_else(|_| usage_exit(usage));
+    (arr, allow)
 }
