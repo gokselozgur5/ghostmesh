@@ -149,3 +149,27 @@ fn rekey_forward_secrecy_rejects_prior_epoch_ciphertexts() {
         CryptoError::DecryptionFailed
     );
 }
+
+#[test]
+fn rekey_domain_separation_across_salts_and_epochs() {
+    let key = SessionKey([77u8; 32]);
+    let mut tx = SessionCipher::new(key.clone());
+    let mut rx_diff_salt = SessionCipher::new(key.clone());
+    let mut rx_diff_epoch = SessionCipher::new(key);
+
+    tx.rekey(b"salt-alpha");
+    rx_diff_salt.rekey(b"salt-beta");
+
+    rx_diff_epoch.rekey(b"salt-alpha");
+    rx_diff_epoch.rekey(b"salt-alpha");
+
+    let (nonce, ct) = tx.encrypt(b"epoch 1 secret").unwrap();
+    assert_eq!(
+        rx_diff_salt.decrypt(nonce, &ct).unwrap_err(),
+        CryptoError::DecryptionFailed
+    );
+    assert_eq!(
+        rx_diff_epoch.decrypt(nonce, &ct).unwrap_err(),
+        CryptoError::DecryptionFailed
+    );
+}
