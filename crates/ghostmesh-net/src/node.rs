@@ -190,6 +190,14 @@ fn record_peer_digest(digests: &Mutex<PeerDigests>, peer: PeerId, incoming: &Lww
     }
 }
 
+fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
+    let msg: NodeMessage = serde_json::from_slice(&enc.recv_encrypted()?)?;
+    match msg {
+        NodeMessage::Ack => Ok(()),
+        _ => Err(NodeError::Protocol("expected Ack".into())),
+    }
+}
+
 pub struct MeshNode {
     pub identity: Arc<PeerIdentity>,
     pub local_addr: SocketAddr,
@@ -560,7 +568,7 @@ impl MeshNode {
         let pushed_summary = lww_summary(&my_delta);
         let push_msg = NodeMessage::SyncLwwResponse { delta: my_delta };
         enc.send_encrypted(&serde_json::to_vec(&push_msg)?)?;
-        let _ = enc.recv_encrypted()?;
+        expect_ack(&mut enc)?;
         record_peer_digest(&self.peer_lww_digests, peer, &pushed_summary);
         Ok(())
     }
@@ -582,7 +590,7 @@ impl MeshNode {
         };
         let push_msg = NodeMessage::SyncOrSetResponse { state: my_state };
         enc.send_encrypted(&serde_json::to_vec(&push_msg)?)?;
-        let _ = enc.recv_encrypted()?;
+        expect_ack(&mut enc)?;
         Ok(())
     }
 
@@ -599,7 +607,7 @@ impl MeshNode {
             manifest: manifest.clone(),
         };
         enc.send_encrypted(&serde_json::to_vec(&manifest_msg)?)?;
-        let _ = enc.recv_encrypted()?;
+        expect_ack(&mut enc)?;
 
         for chunk_info in &manifest.chunks {
             let start = chunk_info.offset as usize;
@@ -611,7 +619,7 @@ impl MeshNode {
                 data: chunk_data,
             };
             enc.send_encrypted(&serde_json::to_vec(&chunk_msg)?)?;
-            let _ = enc.recv_encrypted()?;
+            expect_ack(&mut enc)?;
         }
         Ok(())
     }
