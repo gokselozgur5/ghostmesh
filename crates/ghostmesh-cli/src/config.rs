@@ -246,7 +246,6 @@ mod tests {
         assert!(decode_seed_hex(&plus_prefixed).is_err());
     }
 
-    #[cfg(unix)]
     fn unique_test_dir(tag: &str) -> std::path::PathBuf {
         use std::sync::atomic::{AtomicU64, Ordering};
         static SEQ: AtomicU64 = AtomicU64::new(0);
@@ -352,6 +351,36 @@ mod tests {
         assert!(super::trust_peer(&dir, &"b".repeat(64)).is_err());
 
         let _ = super::fs::set_permissions(&store, super::fs::Permissions::from_mode(0o600));
+        let _ = super::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn untrust_peer_revokes_normalized_peer_and_handles_missing_and_absent() {
+        let dir = unique_test_dir("untrust_ok");
+        let (p1, p2) = ("aa".repeat(32), "bb".repeat(32));
+        let missing = dir.join("missing");
+        assert!(!super::untrust_peer(&missing, &p1).unwrap());
+        assert!(!missing.exists());
+        assert!(super::untrust_peer(&dir, "bad").is_err());
+
+        super::trust_peer(&dir, &p1).unwrap();
+        super::trust_peer(&dir, &p2).unwrap();
+        assert!(super::untrust_peer(&dir, &p1.to_uppercase()).unwrap());
+        assert!(!super::untrust_peer(&dir, &p1).unwrap());
+        assert_eq!(super::fs::read_dir(&dir).unwrap().count(), 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = super::fs::symlink_metadata(dir.join("trusted_peers.json"))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let remaining = super::load_trusted_peers(&dir).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert!(remaining.contains(&super::PeerId::from_hex(&p2).unwrap()));
         let _ = super::fs::remove_dir_all(&dir);
     }
 }
