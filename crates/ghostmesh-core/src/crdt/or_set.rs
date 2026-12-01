@@ -73,6 +73,7 @@ impl<T: Ord + Clone> OrSet<T> {
                 self.removals.insert(record.tag.clone());
             }
         }
+        self.prune_shadowed_adds();
     }
 
     pub fn contains(&self, element: &T) -> bool {
@@ -87,6 +88,35 @@ impl<T: Ord + Clone> OrSet<T> {
             .filter(|r| !self.removals.contains(&r.tag))
             .map(|r| r.element.clone())
             .collect()
+    }
+
+    pub fn record_count(&self) -> usize {
+        self.adds.len()
+    }
+
+    pub fn tombstone_count(&self) -> usize {
+        self.removals.len()
+    }
+
+    pub fn next_seq(&self) -> u64 {
+        self.next_seq
+    }
+
+    fn prune_shadowed_adds(&mut self) -> usize {
+        let before = self.adds.len();
+        self.adds.retain(|r| !self.removals.contains(&r.tag));
+        before - self.adds.len()
+    }
+
+    /// Prunes shadowed add records and clears accumulated removal tombstones.
+    ///
+    /// Only safe after causal stability across peers; clearing tombstones while a
+    /// remote replica still holds the removed record allows re-introduction on merge.
+    pub fn compact(&mut self) -> usize {
+        let pruned_adds = self.prune_shadowed_adds();
+        let pruned_tombstones = self.removals.len();
+        self.removals.clear();
+        pruned_adds + pruned_tombstones
     }
 
     fn adopt_remote_seq(&mut self, tag: &Tag) {
@@ -104,5 +134,6 @@ impl<T: Ord + Clone> OrSet<T> {
         }
         self.adds.extend(other.adds);
         self.removals.extend(other.removals);
+        self.prune_shadowed_adds();
     }
 }
