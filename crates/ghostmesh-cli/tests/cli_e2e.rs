@@ -209,14 +209,19 @@ fn init_peer(dir: &std::path::Path) -> String {
 
 fn spawn_listen(
     dir: &std::path::Path,
+    allow_untrusted: bool,
 ) -> (
     std::process::Child,
     std::io::BufReader<std::process::ChildStdout>,
     String,
 ) {
     use std::io::{BufRead, BufReader};
+    let mut args = vec!["listen", "127.0.0.1:0"];
+    if allow_untrusted {
+        args.push("--allow-untrusted");
+    }
     let mut c = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"))
-        .args(["listen", "127.0.0.1:0"])
+        .args(args)
         .env("GHOSTMESH_CONFIG_DIR", dir)
         .stdout(std::process::Stdio::piped())
         .spawn()
@@ -239,12 +244,13 @@ fn test_cli_listen_send_rejects_untrusted() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     std::fs::write(&payload, b"untrusted payload").unwrap();
-    let (_pid_a, _pid_b) = (init_peer(&dir_a), init_peer(&dir_b));
+    let (pid_a, _pid_b) = (init_peer(&dir_a), init_peer(&dir_b));
     assert!(run_cfg(&dir_a, &["trust", &"f".repeat(64)])
         .status
         .success());
+    assert!(run_cfg(&dir_b, &["trust", &pid_a]).status.success());
 
-    let (mut child, _reader, addr) = spawn_listen(&dir_a);
+    let (mut child, _reader, addr) = spawn_listen(&dir_a, false);
     let denied = run_cfg(&dir_b, &["send", &addr, payload.to_str().unwrap()]);
     let _ = (child.kill(), child.wait());
     assert!(!denied.status.success());
@@ -262,7 +268,7 @@ fn test_cli_listen_send_accepts_trusted() {
     assert!(run_cfg(&dir_a, &["trust", &pid_b]).status.success());
     assert!(run_cfg(&dir_b, &["trust", &pid_a]).status.success());
 
-    let (mut child, _reader, addr) = spawn_listen(&dir_a);
+    let (mut child, _reader, addr) = spawn_listen(&dir_a, false);
     let ok = run_cfg(&dir_b, &["send", &addr, payload.to_str().unwrap()]);
     let _ = (child.kill(), child.wait());
     assert!(ok.status.success());
@@ -520,5 +526,41 @@ fn test_cli_repro_fail_open_trust_bypasses() {
     assert_listen_fails_closed(c, "missing store");
     let err = run_cfg(&cfg, &["send", "127.0.0.1:9", p]);
     assert!(String::from_utf8_lossy(&err.stderr).contains("trust"));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn test_cli_empty_store_unreadable_and_allow_untrusted() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_store36_{}", std::process::id()));
+    let (a, b, payload) = (base.join("a"), base.join("b"), base.join("msg.txt"));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::write(&payload, b"data").unwrap();
+    let p = payload.to_str().unwrap();
+    let (pid_a, _pid_b) = (init_peer(&a), init_peer(&b));
+    std::fs::write(a.join("trusted_peers.json"), "[]\n").unwrap();
+    assert!(run_cfg(&b, &["trust", &pid_a]).status.success());
+    let (mut child, _r, addr) = spawn_listen(&a, false);
+    assert!(!run_cfg(&b, &["send", &addr, p]).status.success());
+    let _ = (child.kill(), child.wait());
+
+    let (c, d) = (base.join("c"), base.join("d"));
+    let _ = (init_peer(&c), init_peer(&d));
+    let (mut child, _r, addr) = spawn_listen(&c, true);
+    let ok = run_cfg(&d, &["send", &addr, p, "--allow-untrusted"]);
+    let _ = (child.kill(), child.wait());
+    assert!(ok.status.success());
+
+    std::fs::create_dir_all(c.join("trusted_peers.json")).unwrap();
+    let mut bad = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"));
+    bad.args(["listen", "127.0.0.1:0"])
+        .env("GHOSTMESH_CONFIG_DIR", &c);
+    assert_listen_fails_closed(bad, "unreadable trust store");
+    let mut no_home = Command::new(env!("CARGO_BIN_EXE_ghostmesh-cli"));
+    no_home
+        .args(["listen", "127.0.0.1:0", "--allow-untrusted"])
+        .env_remove("GHOSTMESH_CONFIG_DIR")
+        .env_remove("HOME");
+    assert_listen_fails_closed(no_home, "allow-untrusted without HOME");
     let _ = std::fs::remove_dir_all(&base);
 }
