@@ -283,7 +283,37 @@ mod tests {
     use crate::monitor::render::render_frame;
     use ghostmesh_core::identity::PeerIdentity;
     use ghostmesh_core::transfer::{ChunkManifest, TransferState};
+    use ghostmesh_net::handshake::{client_handshake, EncryptedStream};
+    use ghostmesh_net::node::NodeMessage;
     use rand_core::OsRng;
+    use std::net::{SocketAddr, TcpStream};
+
+    fn open_partial_transfer(
+        addr: SocketAddr,
+        man: ChunkManifest,
+        first: Option<&[u8]>,
+    ) -> EncryptedStream {
+        let mut rng = OsRng;
+        let id = PeerIdentity::generate(&mut rng);
+        let mut enc = client_handshake(TcpStream::connect(addr).unwrap(), &id, &mut rng).unwrap();
+        let name = man.file_name.clone();
+        let send = |s: &mut EncryptedStream, msg: &NodeMessage| {
+            s.send_encrypted(&serde_json::to_vec(msg).unwrap()).unwrap();
+            let _ = s.recv_encrypted().unwrap();
+        };
+        send(&mut enc, &NodeMessage::SendFileManifest { manifest: man });
+        if let Some(chunk) = first {
+            send(
+                &mut enc,
+                &NodeMessage::SendFileChunk {
+                    file_name: name,
+                    chunk_index: 0,
+                    data: chunk.to_vec(),
+                },
+            );
+        }
+        enc
+    }
 
     #[test]
     fn from_live_node_feeds_rtts_and_orset() {
@@ -320,13 +350,7 @@ mod tests {
             .unwrap();
         let raw = vec![3u8; 80 * 1024];
         let manifest = ChunkManifest::build("part.bin".into(), &raw, 64 * 1024).unwrap();
-        let mut xfer = TransferState::new(manifest).unwrap();
-        xfer.verify_and_store_chunk(0, &raw[..64 * 1024]).unwrap();
-        node_a
-            .transfer_states
-            .lock()
-            .unwrap()
-            .insert((node_b.peer_id(), "part.bin".into()), xfer);
+        let _part = open_partial_transfer(node_a.local_addr(), manifest, Some(&raw[..64 * 1024]));
 
         let st = MonitorState::from_live_node(&node_a, 3, 5);
         assert_eq!(st.nodes[0].status, NodeStatus::Syncing);
