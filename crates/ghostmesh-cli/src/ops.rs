@@ -155,31 +155,43 @@ pub fn run_pack(path_str: &str) {
     println!("{json}");
 }
 
-pub fn run_verify(manifest_path: &str, file_path: &str) {
-    let m_content = fs::read_to_string(manifest_path).expect("read manifest");
-    let manifest: ChunkManifest = serde_json::from_str(&m_content).expect("parse manifest");
+fn verify_file(manifest_path: &Path, file_path: &Path) -> Result<String, String> {
+    let raw = fs::read_to_string(manifest_path).map_err(|e| format!("read manifest: {e}"))?;
+    let manifest: ChunkManifest =
+        serde_json::from_str(&raw).map_err(|e| format!("parse manifest: {e}"))?;
     manifest
         .validate(64 * 1024 * 1024)
-        .expect("invalid manifest");
-    let data = fs::read(file_path).expect("read data");
-
-    let mut state = TransferState::new(manifest.clone()).expect("init transfer state");
+        .map_err(|e| format!("invalid manifest: {e}"))?;
+    let data = fs::read(file_path).map_err(|e| format!("read data: {e}"))?;
+    if data.len() as u64 != manifest.total_size {
+        return Err(format!(
+            "size mismatch: {} != {}",
+            data.len(),
+            manifest.total_size
+        ));
+    }
+    let mut state =
+        TransferState::new(manifest.clone()).map_err(|e| format!("init transfer state: {e}"))?;
     for chunk in &manifest.chunks {
-        let start = chunk.offset as usize;
-        let end = start + chunk.length;
-        let slice = data.get(start..end).expect("chunk slice out of bounds");
+        let start = usize::try_from(chunk.offset).map_err(|_| "chunk offset overflow")?;
+        let end = start
+            .checked_add(chunk.length)
+            .ok_or("chunk range overflow")?;
+        let slice = data.get(start..end).ok_or("chunk slice out of bounds")?;
         state
             .verify_and_store_chunk(chunk.index, slice)
-            .expect("chunk verification");
+            .map_err(|e| format!("chunk {} verification: {e}", chunk.index))?;
     }
+    if !state.is_complete() || state.reassemble().map_err(|e| format!("reassemble: {e}"))? != data {
+        return Err("reassembled data mismatch".to_string());
+    }
+    Ok(blake3::Hash::from(manifest.root_hash).to_hex().to_string())
+}
 
-    assert!(state.is_complete());
-    let reassembled = state.reassemble().expect("reassemble");
-    assert_eq!(reassembled, data);
-    println!(
-        "OK: File matches manifest root hash {}",
-        blake3::Hash::from(manifest.root_hash).to_hex()
-    );
+pub fn run_verify(manifest_path: &str, file_path: &str) {
+    let hash = verify_file(Path::new(manifest_path), Path::new(file_path))
+        .unwrap_or_else(|e| exit_err("verify", e));
+    println!("OK: File matches manifest root hash {hash}");
 }
 
 use ghostmesh_net::discovery::DiscoveryBeacon;
