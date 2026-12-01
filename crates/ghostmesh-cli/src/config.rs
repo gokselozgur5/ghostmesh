@@ -249,4 +249,25 @@ mod tests {
         }
         let _ = super::fs::remove_dir_all(&dir);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_and_force_init_reject_symlink_without_overwriting_target() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let dir = unique_test_dir("symlink");
+        let target = dir.join("victim.key");
+        let seed_body = format!("{}\n", "22".repeat(32));
+        super::fs::write(&target, &seed_body).unwrap();
+        super::fs::set_permissions(&target, super::fs::Permissions::from_mode(0o600)).unwrap();
+
+        let key_path = dir.join("identity.key");
+        symlink(&target, &key_path).unwrap();
+
+        assert!(super::load_identity(&dir).is_err());
+        assert!(super::init_identity(&dir, false).is_err());
+        assert!(super::init_identity(&dir, true).is_err());
+        assert_eq!(super::fs::read_to_string(&target).unwrap(), seed_body);
+
+        let _ = super::fs::remove_dir_all(&dir);
+    }
 }
