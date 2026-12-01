@@ -17,24 +17,26 @@ pub fn config_dir() -> Result<PathBuf, String> {
 
 pub fn load_identity(dir: &Path) -> Result<Option<PeerIdentity>, String> {
     let path = dir.join("identity.key");
-    if !path.exists() {
-        return Ok(None);
-    }
-    let hex = fs::read_to_string(&path).map_err(|e| format!("read identity: {e}"))?;
+    let hex = match fs::read_to_string(&path) {
+        Ok(hex) => hex,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read identity: {e}")),
+    };
     let seed = decode_seed_hex(&hex)?;
     Ok(Some(PeerIdentity::from_seed(&seed)))
 }
 
-pub fn load_peer_id(dir: &Path) -> Option<PeerId> {
-    load_identity(dir).ok().flatten().map(|id| id.peer_id())
+pub fn load_peer_id(dir: &Path) -> Result<Option<PeerId>, String> {
+    load_identity(dir).map(|opt| opt.map(|id| id.peer_id()))
 }
 
 pub fn load_trusted_peers(dir: &Path) -> Result<Option<HashSet<PeerId>>, String> {
     let path = dir.join("trusted_peers.json");
-    if !path.exists() {
-        return Ok(None);
-    }
-    let raw = fs::read_to_string(&path).map_err(|e| format!("read trust store: {e}"))?;
+    let raw = match fs::read_to_string(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("read trust store: {e}")),
+    };
     let entries: BTreeSet<String> =
         serde_json::from_str(&raw).map_err(|e| format!("parse trust store: {e}"))?;
     entries
