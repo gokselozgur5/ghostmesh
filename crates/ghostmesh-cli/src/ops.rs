@@ -1,6 +1,6 @@
 use ghostmesh_core::{
     crdt::{HlcTimestamp, LwwMap, OrSet},
-    crypto::KeyExchange,
+    crypto::{KeyExchange, SessionCipher, SessionKey},
     identity::{PeerId, PeerIdentity},
     scan_directory,
     transfer::{ChunkInfo, ChunkManifest, TransferError},
@@ -741,11 +741,32 @@ pub struct BenchReport {
     pub bytes: usize,
     pub blake3_ms: f64,
     pub blake3_mb_s: f64,
+    pub aead_ms: f64,
+    pub aead_mb_s: f64,
 }
 
 fn throughput_mb_s(bytes: usize, elapsed: Duration) -> (f64, f64) {
     let secs = elapsed.as_secs_f64().max(1e-9);
     (secs * 1000.0, bytes as f64 / 1_000_000.0 / secs)
+}
+
+fn bench_aead(data: &[u8]) -> Result<(f64, f64), String> {
+    let key = [0x42u8; 32];
+    let (mut tx, mut rx) = (
+        SessionCipher::new(SessionKey(key)),
+        SessionCipher::new(SessionKey(key)),
+    );
+    let t0 = Instant::now();
+    for chunk in data.chunks(DEFAULT_CHUNK_SIZE) {
+        let (nonce, ct) = tx
+            .encrypt(chunk)
+            .map_err(|e| format!("aead encrypt: {e}"))?;
+        let pt = rx
+            .decrypt(nonce, &ct)
+            .map_err(|e| format!("aead decrypt: {e}"))?;
+        std::hint::black_box(pt.len());
+    }
+    Ok(throughput_mb_s(data.len(), t0.elapsed()))
 }
 
 pub fn benchmark_pipelines(bytes: usize) -> Result<BenchReport, String> {
@@ -758,10 +779,13 @@ pub fn benchmark_pipelines(bytes: usize) -> Result<BenchReport, String> {
         .map_err(|e| format!("blake3 bench: {e}"))?;
     std::hint::black_box(&mf);
     let (blake3_ms, blake3_mb_s) = throughput_mb_s(bytes, t0.elapsed());
+    let (aead_ms, aead_mb_s) = bench_aead(&data)?;
     Ok(BenchReport {
         bytes,
         blake3_ms,
         blake3_mb_s,
+        aead_ms,
+        aead_mb_s,
     })
 }
 
@@ -771,8 +795,8 @@ pub fn run_bench(bytes: usize, json: bool) {
         println!("{}", serde_json::to_string_pretty(&r).expect("json"));
     } else {
         println!(
-            "Bench ({} bytes): blake3={:.3} ms ({:.2} MB/s)",
-            r.bytes, r.blake3_ms, r.blake3_mb_s
+            "Bench ({} bytes): blake3={:.3} ms ({:.2} MB/s) aead={:.3} ms ({:.2} MB/s)",
+            r.bytes, r.blake3_ms, r.blake3_mb_s, r.aead_ms, r.aead_mb_s
         );
     }
 }
