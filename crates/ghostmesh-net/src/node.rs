@@ -183,8 +183,7 @@ struct SessionState {
     or_set: Arc<Mutex<OrSet<String>>>,
     transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
     transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
-    completed_files: Arc<Mutex<HashMap<String, CompletedFile>>>,
-    completed_order: Arc<Mutex<VecDeque<String>>>,
+    completed: Arc<Mutex<CompletedStore>>,
     peer_digests: Arc<Mutex<PeerDigests>>,
     peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
     shutdown: Arc<AtomicBool>,
@@ -214,9 +213,14 @@ impl CompletedFile {
     }
 }
 
+#[derive(Default)]
+struct CompletedStore {
+    files: HashMap<String, CompletedFile>,
+    order: VecDeque<String>,
+}
+
 fn store_completed_with_limits(
-    completed: &Mutex<HashMap<String, CompletedFile>>,
-    order: &Mutex<VecDeque<String>>,
+    completed: &Mutex<CompletedStore>,
     name: String,
     file: CompletedFile,
     (max_files, max_bytes): (usize, usize),
@@ -224,20 +228,19 @@ fn store_completed_with_limits(
     if file.bytes.len() > max_bytes || max_files == 0 {
         return;
     }
-    let mut map = lock_recover(completed);
-    let mut fifo = lock_recover(order);
-    if map.remove(&name).is_some() {
-        fifo.retain(|existing| existing != &name);
+    let mut store = lock_recover(completed);
+    if store.files.remove(&name).is_some() {
+        store.order.retain(|existing| existing != &name);
     }
-    let mut total_bytes: usize = map.values().map(|f| f.bytes.len()).sum();
-    while map.len() >= max_files || total_bytes > max_bytes - file.bytes.len() {
-        let Some(oldest) = fifo.pop_front() else {
+    let mut total_bytes: usize = store.files.values().map(|f| f.bytes.len()).sum();
+    while store.files.len() >= max_files || total_bytes > max_bytes - file.bytes.len() {
+        let Some(oldest) = store.order.pop_front() else {
             break;
         };
-        total_bytes -= map.remove(&oldest).map_or(0, |f| f.bytes.len());
+        total_bytes -= store.files.remove(&oldest).map_or(0, |f| f.bytes.len());
     }
-    fifo.push_back(name.clone());
-    map.insert(name, file);
+    store.order.push_back(name.clone());
+    store.files.insert(name, file);
 }
 
 pub type LwwDigest = BTreeMap<String, HlcTimestamp>;
@@ -542,8 +545,7 @@ pub struct MeshNode {
     peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
     pub transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
     transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
-    completed_files: Arc<Mutex<HashMap<String, CompletedFile>>>,
-    completed_order: Arc<Mutex<VecDeque<String>>>,
+    completed: Arc<Mutex<CompletedStore>>,
     pub peer_rtts: Arc<Mutex<HashMap<PeerId, u64>>>,
     peer_rtt_order: Arc<Mutex<VecDeque<PeerId>>>,
     trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
@@ -576,8 +578,7 @@ impl MeshNode {
         let peer_digest_order = Arc::new(Mutex::new(VecDeque::new()));
         let transfer_states = Arc::new(Mutex::new(HashMap::new()));
         let transfer_owners = Arc::new(Mutex::new(HashMap::new()));
-        let completed_files = Arc::new(Mutex::new(HashMap::new()));
-        let completed_order = Arc::new(Mutex::new(VecDeque::new()));
+        let completed = Arc::new(Mutex::new(CompletedStore::default()));
         let peer_rtts = Arc::new(Mutex::new(HashMap::new()));
         let peer_rtt_order = Arc::new(Mutex::new(VecDeque::new()));
         let trusted_peers = Arc::new(Mutex::new(trusted_peers));
@@ -594,8 +595,7 @@ impl MeshNode {
             peer_digest_order,
             transfer_states,
             transfer_owners,
-            completed_files,
-            completed_order,
+            completed,
             peer_rtts,
             peer_rtt_order,
             trusted_peers,
@@ -664,17 +664,19 @@ impl MeshNode {
     }
 
     pub fn completed_file_count(&self) -> usize {
-        lock_recover(&self.completed_files).len()
+        lock_recover(&self.completed).files.len()
     }
 
     pub fn completed_file_bytes(&self, file_name: &str) -> Option<Vec<u8>> {
-        lock_recover(&self.completed_files)
+        lock_recover(&self.completed)
+            .files
             .get(file_name)
             .map(|f| f.bytes.clone())
     }
 
     pub fn completed_snapshots(&self) -> Vec<CompletedFileMeta> {
-        let mut out: Vec<_> = lock_recover(&self.completed_files)
+        let mut out: Vec<_> = lock_recover(&self.completed)
+            .files
             .iter()
             .map(|(name, f)| CompletedFileMeta {
                 file_name: name.clone(),
@@ -688,10 +690,9 @@ impl MeshNode {
     }
 
     pub fn drain_completed_files(&self) -> Vec<(String, Vec<u8>)> {
-        let mut map = lock_recover(&self.completed_files);
-        let mut fifo = lock_recover(&self.completed_order);
-        fifo.clear();
-        map.drain().map(|(k, v)| (k, v.bytes)).collect()
+        let mut store = lock_recover(&self.completed);
+        store.order.clear();
+        store.files.drain().map(|(k, v)| (k, v.bytes)).collect()
     }
 
     fn session_state(&self) -> SessionState {
@@ -700,8 +701,7 @@ impl MeshNode {
             or_set: Arc::clone(&self.or_set),
             transfer_states: Arc::clone(&self.transfer_states),
             transfer_owners: Arc::clone(&self.transfer_owners),
-            completed_files: Arc::clone(&self.completed_files),
-            completed_order: Arc::clone(&self.completed_order),
+            completed: Arc::clone(&self.completed),
             peer_digests: Arc::clone(&self.peer_lww_digests),
             peer_digest_order: Arc::clone(&self.peer_digest_order),
             shutdown: Arc::clone(&self.shutdown),
@@ -845,8 +845,7 @@ impl MeshNode {
         chunk: (PeerId, &str, usize, &[u8]),
         xfer: &Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
         owners: &Arc<Mutex<HashMap<(PeerId, String), u64>>>,
-        comp: &Arc<Mutex<HashMap<String, CompletedFile>>>,
-        order: &Arc<Mutex<VecDeque<String>>>,
+        completed: &Arc<Mutex<CompletedStore>>,
     ) -> Result<bool, NodeError> {
         let (peer, name, idx, data) = chunk;
         let key = (peer, name.to_string());
@@ -880,7 +879,7 @@ impl MeshNode {
             let bytes = state.reassemble()?;
             let file = CompletedFile::from_manifest(bytes, &state.manifest);
             let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
-            store_completed_with_limits(comp, order, name.to_string(), file, limits);
+            store_completed_with_limits(completed, name.to_string(), file, limits);
             return Ok(true);
         }
         Ok(false)
@@ -897,8 +896,7 @@ impl MeshNode {
             or_set,
             transfer_states,
             transfer_owners,
-            completed_files,
-            completed_order,
+            completed,
             peer_digests,
             peer_digest_order,
             shutdown,
@@ -1024,13 +1022,7 @@ impl MeshNode {
                         }
                         let file = CompletedFile::from_manifest(Vec::new(), &manifest);
                         let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
-                        store_completed_with_limits(
-                            &completed_files,
-                            &completed_order,
-                            name,
-                            file,
-                            limits,
-                        );
+                        store_completed_with_limits(&completed, name, file, limits);
                     } else {
                         let new_state = TransferState::new(manifest)?;
                         {
@@ -1063,8 +1055,7 @@ impl MeshNode {
                         (remote_peer, &file_name, chunk_index, &data),
                         &transfer_states,
                         &transfer_owners,
-                        &completed_files,
-                        &completed_order,
+                        &completed,
                     )? {
                         transfer_guard.names.remove(&file_name);
                     }
@@ -1260,29 +1251,28 @@ mod tests {
 
     #[test]
     fn store_completed_enforces_fifo_byte_and_count_limits() {
-        let map = Mutex::new(HashMap::new());
-        let order = Mutex::new(VecDeque::new());
+        let store = Mutex::new(CompletedStore::default());
         let put = |n: &str, v: &[u8]| {
             let f = CompletedFile {
                 bytes: v.to_vec(),
                 chunk_count: 1,
                 root_hash: [0; 32],
             };
-            store_completed_with_limits(&map, &order, n.into(), f, (4, 8));
+            store_completed_with_limits(&store, n.into(), f, (4, 8));
         };
         put("a", b"1111");
         put("b", b"2222");
         put("a", b"3333");
         put("c", b"4444");
-        let guard = map.lock().unwrap();
-        assert_eq!(guard.len(), 2);
-        assert!(!guard.contains_key("b"));
-        assert_eq!(guard["a"].bytes, b"3333");
-        assert_eq!(guard["c"].bytes, b"4444");
+        let guard = store.lock().unwrap();
+        assert_eq!(guard.files.len(), 2);
+        assert!(!guard.files.contains_key("b"));
+        assert_eq!(guard.files["a"].bytes, b"3333");
+        assert_eq!(guard.files["c"].bytes, b"4444");
         drop(guard);
         put("huge", &[9u8; 9]);
-        assert!(!map.lock().unwrap().contains_key("huge"));
-        assert_eq!(map.lock().unwrap().len(), 2);
+        assert!(!store.lock().unwrap().files.contains_key("huge"));
+        assert_eq!(store.lock().unwrap().files.len(), 2);
     }
 
     #[test]
