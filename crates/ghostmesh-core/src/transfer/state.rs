@@ -1,6 +1,7 @@
 use super::manifest::{ChunkInfo, ChunkManifest, TransferError};
-use std::fs::File;
+use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, Write};
+use std::path::Path;
 
 #[derive(Clone, Debug)]
 pub struct TransferState {
@@ -78,6 +79,19 @@ pub struct DiskTransferState<S = File> {
     pub manifest: ChunkManifest,
     received_mask: Vec<bool>,
     sink: S,
+}
+
+impl DiskTransferState<File> {
+    /// Creates or truncates `path` and prepares a disk-backed transfer state.
+    pub fn create(manifest: ChunkManifest, path: impl AsRef<Path>) -> Result<Self, TransferError> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(path)?;
+        Self::new(manifest, file)
+    }
 }
 
 impl<S: Read + Write + Seek> DiskTransferState<S> {
