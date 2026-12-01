@@ -268,3 +268,38 @@ fn test_cli_listen_send_accepts_trusted() {
     assert!(String::from_utf8_lossy(&ok.stdout).contains("Successfully sent msg.txt"));
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_cli_sync_fails_on_corrupt_identity() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_sync_corrupt_{}", std::process::id()));
+    let (cfg, data) = (base.join("cfg"), base.join("data"));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&cfg).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("sample.txt"), b"payload").unwrap();
+    std::fs::write(cfg.join("identity.key"), b"not-valid-hex").unwrap();
+
+    let out = run_cfg(&cfg, &["sync", data.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("sync failed:") && stderr.contains("identity.key"));
+}
+
+#[test]
+fn test_cli_sync_uses_ephemeral_peer_id_when_uninitialized() {
+    let base =
+        std::env::temp_dir().join(format!("ghostmesh_sync_ephemeral_{}", std::process::id()));
+    let (cfg, data) = (base.join("cfg"), base.join("data"));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::write(data.join("sample.txt"), b"payload").unwrap();
+
+    let first = run_cfg(&cfg, &["sync", data.to_str().unwrap(), "--json"]);
+    let second = run_cfg(&cfg, &["sync", data.to_str().unwrap(), "--json"]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(first.status.success() && second.status.success());
+    let v1: serde_json::Value = serde_json::from_slice(&first.stdout).unwrap();
+    let v2: serde_json::Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_ne!(v1["crdt"]["hlc"]["peer_id"], v2["crdt"]["hlc"]["peer_id"]);
+}
