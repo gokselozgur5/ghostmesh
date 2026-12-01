@@ -1,6 +1,7 @@
-use ghostmesh_core::identity::{IdentityError, PeerIdentity};
+use ghostmesh_core::identity::{IdentityError, PeerId, PeerIdentity};
 use ghostmesh_core::PeerAnnouncement;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::io;
 use std::net::UdpSocket;
 use thiserror::Error;
@@ -119,6 +120,102 @@ pub struct DiscoveredPeer {
     pub addr: std::net::SocketAddr,
     pub tcp_port: u16,
     pub timestamp_ms: u64,
+}
+
+#[derive(Clone, Debug)]
+struct CachedPeer {
+    peer: DiscoveredPeer,
+    last_seen_ms: u64,
+    seq: u64,
+}
+
+fn canonical_peer_key(raw: &str) -> String {
+    PeerId::from_hex(raw)
+        .map(|id| id.to_hex())
+        .unwrap_or_else(|_| raw.to_string())
+}
+
+/// Bounded discovered-peer cache with TTL expiry and oldest-peer eviction.
+#[derive(Clone, Debug)]
+pub struct DiscoveryCache {
+    ttl_ms: u64,
+    max_peers: usize,
+    next_seq: u64,
+    entries: BTreeMap<String, CachedPeer>,
+}
+
+impl DiscoveryCache {
+    /// Creates an empty cache retaining peers for `ttl_ms` up to `max_peers` entries.
+    pub fn new(ttl_ms: u64, max_peers: usize) -> Self {
+        Self {
+            ttl_ms,
+            max_peers,
+            next_seq: 0,
+            entries: BTreeMap::new(),
+        }
+    }
+
+    /// Returns the number of cached entries currently stored before pruning.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Returns `true` when no entries are currently stored.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Inserts or refreshes a peer at `now_ms`, pruning expired entries and evicting
+    /// the oldest peer if the cache is at capacity.
+    pub fn upsert(&mut self, peer: DiscoveredPeer, now_ms: u64) {
+        if self.max_peers == 0 {
+            return;
+        }
+        self.prune_expired(now_ms);
+        let key = canonical_peer_key(&peer.peer_id);
+        self.next_seq = self.next_seq.saturating_add(1);
+        let seq = self.next_seq;
+        if let Some(entry) = self.entries.get_mut(&key) {
+            entry.peer = peer;
+            entry.last_seen_ms = now_ms;
+            entry.seq = seq;
+            return;
+        }
+        while self.entries.len() >= self.max_peers {
+            let Some(oldest) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, e)| (e.last_seen_ms, e.seq))
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.entries.insert(
+            key,
+            CachedPeer {
+                peer,
+                last_seen_ms: now_ms,
+                seq,
+            },
+        );
+    }
+
+    /// Removes entries where `now_ms.saturating_sub(last_seen_ms) >= ttl_ms` and
+    /// returns the number of pruned peers.
+    pub fn prune_expired(&mut self, now_ms: u64) -> usize {
+        let before = self.entries.len();
+        self.entries
+            .retain(|_, e| now_ms.saturating_sub(e.last_seen_ms) < self.ttl_ms);
+        before - self.entries.len()
+    }
+
+    /// Prunes expired peers at `now_ms` and returns the remaining active peers.
+    pub fn active_peers(&mut self, now_ms: u64) -> Vec<DiscoveredPeer> {
+        self.prune_expired(now_ms);
+        self.entries.values().map(|e| e.peer.clone()).collect()
+    }
 }
 
 pub fn discover_peers(
