@@ -245,15 +245,13 @@ pub fn run_live_demo() {
 use std::net::ToSocketAddrs;
 
 fn bind_configured_node(bind_addr: &str) -> Result<MeshNode, String> {
+    let dir = crate::config::config_dir()?;
     let mut rng = OsRng;
-    let (identity, trusted) = match crate::config::config_dir() {
-        Ok(dir) => (
-            crate::config::load_identity(&dir)?.unwrap_or_else(|| PeerIdentity::generate(&mut rng)),
-            crate::config::load_trusted_peers(&dir)?,
-        ),
-        Err(_) => (PeerIdentity::generate(&mut rng), None),
-    };
-    MeshNode::bind_with_trusted(identity, bind_addr, trusted).map_err(|e| format!("bind: {e}"))
+    let identity =
+        crate::config::load_identity(&dir)?.unwrap_or_else(|| PeerIdentity::generate(&mut rng));
+    let trusted = crate::config::load_trusted_peers(&dir)?;
+    MeshNode::bind_with_trusted(identity, bind_addr, Some(trusted))
+        .map_err(|e| format!("bind: {e}"))
 }
 
 pub fn run_listen(addr_str: &str) {
