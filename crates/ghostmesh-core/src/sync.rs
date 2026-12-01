@@ -5,6 +5,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
+use std::io::{BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 use std::{collections::BTreeSet, fs};
 use thiserror::Error;
@@ -110,6 +111,9 @@ impl SyncState {
     }
 }
 
+/// Default per-file byte limit enforced by [`scan_directory`] (64 MiB).
+pub const MAX_SYNC_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
 pub fn scan_directory(root: &Path, chunk_size: usize) -> Result<Vec<ChunkManifest>, SyncError> {
     if !root.is_dir() {
         return Err(SyncError::NotADirectory(root.to_path_buf()));
@@ -139,7 +143,8 @@ fn walk(
             walk(root, &path, chunk, seen, out)?;
         } else if meta.is_file() {
             let name = normalize_relative_path(root, &path)?;
-            push_manifest(name, &fs::read(&path)?, chunk, seen, out)?;
+            let reader = BufReader::new(fs::File::open(&path)?);
+            push_manifest(name, reader, chunk, MAX_SYNC_FILE_BYTES, seen, out)?;
         }
     }
     Ok(())
@@ -178,17 +183,23 @@ fn validate_segment<'a>(seg: &'a OsStr, path: &Path) -> Result<&'a str, SyncErro
     Ok(s)
 }
 
-fn push_manifest(
+fn push_manifest<R: Read>(
     name: String,
-    data: &[u8],
+    reader: R,
     chunk: usize,
+    max_file_bytes: u64,
     seen: &mut BTreeSet<String>,
     out: &mut Vec<ChunkManifest>,
 ) -> Result<(), SyncError> {
     if !seen.insert(name.clone()) {
         return Err(SyncError::DuplicatePath(name));
     }
-    out.push(ChunkManifest::build(name, data, chunk)?);
+    out.push(ChunkManifest::build_from_reader(
+        name,
+        reader,
+        chunk,
+        max_file_bytes,
+    )?);
     Ok(())
 }
 
@@ -232,9 +243,10 @@ mod tests {
     fn push_manifest_rejects_duplicate_without_overwriting() {
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
-        push_manifest("a/b.txt".into(), b"first", 1024, &mut seen, &mut out).unwrap();
-        let err = push_manifest("a/b.txt".into(), b"second", 1024, &mut seen, &mut out);
-        assert!(matches!(err, Err(SyncError::DuplicatePath(ref k)) if k == "a/b.txt"));
+        let (k, first, second) = ("a/b.txt", &b"first"[..], &b"second"[..]);
+        push_manifest(k.into(), first, 1024, 64, &mut seen, &mut out).unwrap();
+        let err = push_manifest(k.into(), second, 1024, 64, &mut seen, &mut out);
+        assert!(matches!(err, Err(SyncError::DuplicatePath(ref p)) if p == k));
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].total_size, 5);
     }
