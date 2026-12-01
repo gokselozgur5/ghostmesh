@@ -154,11 +154,7 @@ fn test_trusted_allowlist_accepts_trusted_and_rejects_untrusted() {
     let eve = MeshNode::bind(id_eve, "127.0.0.1:0").unwrap();
 
     let ts = HlcTimestamp::new(100, 0, pid_a);
-    node_a
-        .lww_map
-        .lock()
-        .unwrap()
-        .set("ok".into(), "1".into(), ts);
+    node_a.set_lww("ok".into(), "1".into(), ts);
     node_a.sync_lww_with(node_b.local_addr()).unwrap();
     node_b
         .send_file_to(node_a.local_addr(), "ok.txt", b"trusted")
@@ -257,9 +253,9 @@ fn test_lww_sync_handles_multihop_skew_and_equal_timestamps() {
     let (node_a, node_b, node_c) = (bind(), bind(), bind());
     let put = |n: &MeshNode, k: &str, v: &str, ms: u64, author| {
         let ts = HlcTimestamp::new(ms, 0, author);
-        n.lww_map.lock().unwrap().set(k.into(), v.into(), ts);
+        n.set_lww(k.into(), v.into(), ts);
     };
-    let get = |n: &MeshNode, k: &str| n.lww_map.lock().unwrap().get(&k.to_string()).cloned();
+    let get = |n: &MeshNode, k: &str| n.get_lww(k);
 
     // 1. Multi-hop gossip: older-authored entry from C arrives after A<->B synced at ts=200.
     put(&node_a, "init_a", "a", 200, node_a.peer_id());
@@ -294,28 +290,15 @@ fn test_lww_sync_reverse_initiator_propagates_tombstones() {
     let (node_a, node_b, node_c) = (bind(), bind(), bind());
     let ts = |n: &MeshNode, ms: u64| HlcTimestamp::new(ms, 0, n.peer_id());
 
-    node_a
-        .lww_map
-        .lock()
-        .unwrap()
-        .set("keep".into(), "1".into(), ts(&node_a, 300));
+    node_a.set_lww("keep".into(), "1".into(), ts(&node_a, 300));
     node_a.sync_lww_with(node_b.local_addr()).unwrap();
-    node_b
-        .lww_map
-        .lock()
-        .unwrap()
-        .delete("keep".into(), ts(&node_b, 350));
-    node_c
-        .lww_map
-        .lock()
-        .unwrap()
-        .set("c_late".into(), "ok".into(), ts(&node_c, 150));
+    node_b.delete_lww("keep".into(), ts(&node_b, 350));
+    node_c.set_lww("c_late".into(), "ok".into(), ts(&node_c, 150));
     node_b.sync_lww_with(node_c.local_addr()).unwrap();
     node_b.sync_lww_with(node_a.local_addr()).unwrap();
 
-    let map_a = node_a.lww_map.lock().unwrap();
-    assert_eq!(map_a.get(&"keep".to_string()), None);
-    assert_eq!(map_a.get(&"c_late".to_string()).unwrap(), "ok");
+    assert_eq!(node_a.get_lww("keep"), None);
+    assert_eq!(node_a.get_lww("c_late").as_deref(), Some("ok"));
 }
 
 #[test]
@@ -325,11 +308,8 @@ fn test_lww_sync_filters_known_entries_incrementally() {
     let probe_id = PeerIdentity::generate(&mut rng);
     let ts_old = HlcTimestamp::new(300, 0, node_b.peer_id());
     let ts_new = HlcTimestamp::new(50, 0, node_b.peer_id());
-    {
-        let mut map = node_b.lww_map.lock().unwrap();
-        map.set("known_hi".into(), "v1".into(), ts_old);
-        map.set("only_new".into(), "delta".into(), ts_new);
-    }
+    node_b.set_lww("known_hi".into(), "v1".into(), ts_old);
+    node_b.set_lww("only_new".into(), "delta".into(), ts_new);
 
     let stream = TcpStream::connect(node_b.local_addr()).unwrap();
     let mut enc = client_handshake(stream, &probe_id, &mut rng).unwrap();
