@@ -1,6 +1,13 @@
 use crate::identity::PeerId;
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
+use thiserror::Error;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+pub enum HlcError {
+    #[error("hlc timestamp overflow")]
+    Overflow,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct HlcTimestamp {
@@ -34,20 +41,29 @@ impl HlcTimestamp {
         }
     }
 
-    pub fn tick(&self, now_ms: u64, peer_id: PeerId) -> Self {
+    pub fn checked_tick(&self, now_ms: u64, peer_id: PeerId) -> Result<Self, HlcError> {
         if now_ms > self.physical_ms {
-            Self {
+            Ok(Self {
                 physical_ms: now_ms,
                 logical: 0,
                 peer_id,
-            }
+            })
         } else {
-            Self::advance_step(self.physical_ms, self.logical, peer_id)
-                .unwrap_or_else(|| (*self).max(Self::new(u64::MAX, u16::MAX, peer_id)))
+            Self::advance_step(self.physical_ms, self.logical, peer_id).ok_or(HlcError::Overflow)
         }
     }
 
-    pub fn merge(&self, remote: &Self, now_ms: u64, peer_id: PeerId) -> Self {
+    pub fn tick(&self, now_ms: u64, peer_id: PeerId) -> Self {
+        self.checked_tick(now_ms, peer_id)
+            .unwrap_or_else(|_| (*self).max(Self::new(u64::MAX, u16::MAX, peer_id)))
+    }
+
+    pub fn checked_merge(
+        &self,
+        remote: &Self,
+        now_ms: u64,
+        peer_id: PeerId,
+    ) -> Result<Self, HlcError> {
         let max_phys = self.physical_ms.max(remote.physical_ms).max(now_ms);
         let base_logical = if max_phys == self.physical_ms && max_phys == remote.physical_ms {
             self.logical.max(remote.logical)
@@ -56,18 +72,23 @@ impl HlcTimestamp {
         } else if max_phys == remote.physical_ms {
             remote.logical
         } else {
-            return Self {
+            return Ok(Self {
                 physical_ms: max_phys,
                 logical: 0,
                 peer_id,
-            };
+            });
         };
 
-        Self::advance_step(max_phys, base_logical, peer_id).unwrap_or_else(|| {
-            (*self)
-                .max(*remote)
-                .max(Self::new(u64::MAX, u16::MAX, peer_id))
-        })
+        Self::advance_step(max_phys, base_logical, peer_id).ok_or(HlcError::Overflow)
+    }
+
+    pub fn merge(&self, remote: &Self, now_ms: u64, peer_id: PeerId) -> Self {
+        self.checked_merge(remote, now_ms, peer_id)
+            .unwrap_or_else(|_| {
+                (*self)
+                    .max(*remote)
+                    .max(Self::new(u64::MAX, u16::MAX, peer_id))
+            })
     }
 }
 
