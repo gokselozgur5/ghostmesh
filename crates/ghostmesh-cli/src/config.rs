@@ -15,6 +15,12 @@ pub fn config_dir() -> Result<PathBuf, String> {
     Ok(PathBuf::from(home).join(".config").join("ghostmesh"))
 }
 
+pub fn load_peer_id(dir: &Path) -> Option<PeerId> {
+    let hex = fs::read_to_string(dir.join("identity.key")).ok()?;
+    let seed = decode_seed_hex(&hex).ok()?;
+    Some(PeerIdentity::from_seed(&seed).peer_id())
+}
+
 pub fn init_identity(dir: &Path, force: bool) -> Result<(PeerId, bool), String> {
     fs::create_dir_all(dir).map_err(|e| format!("create config dir: {e}"))?;
     let key_path = dir.join("identity.key");

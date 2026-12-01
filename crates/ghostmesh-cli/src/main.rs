@@ -54,6 +54,7 @@ fn main() {
         }
         "tui" | "monitor" => run_tui_cmd(&args[2..]),
         "discover" => run_discover_cmd(&args[2..]),
+        "sync" => run_sync_cmd(&args[2..]),
         _ => {
             ops::print_usage();
             std::process::exit(1);
@@ -82,4 +83,16 @@ fn run_discover_cmd(args: &[String]) {
         .and_then(|w| w[1].parse::<u64>().ok())
         .unwrap_or(1500);
     discover::run_discover(timeout_ms, json);
+}
+
+fn run_sync_cmd(args: &[String]) {
+    let json = args.iter().any(|a| a == "--json");
+    let bad_flag = args.iter().any(|a| a.starts_with('-') && a != "--json");
+    match args.iter().find(|a| !a.starts_with('-')) {
+        Some(dir) if !bad_flag => ops::run_sync(dir, json),
+        _ => {
+            eprintln!("Usage: ghostmesh sync <dir> [--json]");
+            std::process::exit(1);
+        }
+    }
 }

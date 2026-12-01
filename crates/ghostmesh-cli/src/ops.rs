@@ -1,8 +1,10 @@
 use ghostmesh_core::{
     crdt::{HlcTimestamp, LwwMap, OrSet},
     crypto::KeyExchange,
-    identity::PeerIdentity,
+    identity::{PeerId, PeerIdentity},
+    scan_directory,
     transfer::{ChunkManifest, TransferState},
+    SyncState, DEFAULT_CHUNK_SIZE,
 };
 use rand_core::OsRng;
 use std::fs;
@@ -22,6 +24,7 @@ pub fn print_usage() {
     println!("  send <addr> <file>           Send file to remote mesh node over encrypted link");
     println!("  tui [--demo] [--ticks N]     Launch live mesh TUI (alias: monitor)");
     println!("  discover [--timeout-ms N] [--json]  Discover LAN peers via UDP beacons");
+    println!("  sync <dir> [--json]          Scan directory into manifests and CRDT state");
 }
 
 pub fn run_init(force: bool) {
@@ -243,4 +246,58 @@ pub fn run_send(addr_str: &str, file_path: &str) {
         bytes.len(),
         addr
     );
+}
+
+#[derive(serde::Serialize)]
+struct SyncReport {
+    directory: String,
+    file_count: usize,
+    total_bytes: u64,
+    manifests: Vec<ChunkManifest>,
+    crdt: SyncState,
+}
+
+pub fn run_sync(dir_str: &str, json: bool) {
+    let manifests = scan_directory(Path::new(dir_str), DEFAULT_CHUNK_SIZE).unwrap_or_else(|e| {
+        eprintln!("sync failed: {e}");
+        std::process::exit(1);
+    });
+    let peer_id = crate::config::config_dir()
+        .ok()
+        .and_then(|d| crate::config::load_peer_id(&d))
+        .unwrap_or_else(|| PeerId(*blake3::hash(b"ghostmesh-local-sync").as_bytes()));
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let crdt = SyncState::from_manifests(peer_id, &manifests, now_ms);
+    let total_bytes: u64 = manifests.iter().map(|m| m.total_size).sum();
+    if json {
+        let report = SyncReport {
+            directory: dir_str.to_string(),
+            file_count: manifests.len(),
+            total_bytes,
+            manifests,
+            crdt,
+        };
+        println!("{}", serde_json::to_string_pretty(&report).expect("json"));
+    } else {
+        println!(
+            "Synced {dir_str}: {} file(s), {total_bytes} byte(s)",
+            manifests.len()
+        );
+        for m in &manifests {
+            println!(
+                "  {}  {}B  {}",
+                m.file_name,
+                m.total_size,
+                blake3::Hash::from(m.root_hash).to_hex()
+            );
+        }
+        println!(
+            "CRDT state: {} LWW entry(s), {} OR-Set active file(s)",
+            crdt.file_hashes.entries().len(),
+            crdt.active_files.elements().len()
+        );
+    }
 }
