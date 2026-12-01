@@ -1,7 +1,8 @@
 use ghostmesh_core::crdt::HlcTimestamp;
 use ghostmesh_core::identity::PeerIdentity;
+use ghostmesh_core::transfer::ChunkManifest;
 use ghostmesh_net::handshake::{client_handshake, server_handshake};
-use ghostmesh_net::node::{LwwDigest, MeshNode, NodeError, NodeMessage};
+use ghostmesh_net::node::{LwwDigest, MeshNode, NodeError, NodeMessage, MAX_ACTIVE_TRANSFERS};
 use std::collections::HashSet;
 use std::net::{TcpListener, TcpStream};
 
@@ -390,4 +391,47 @@ fn test_lww_sync_filters_known_entries_incrementally() {
     };
     assert_eq!(delta.entries().len(), 1);
     assert_eq!(delta.get(&"only_new".to_string()).unwrap(), "delta");
+}
+
+#[test]
+fn test_repro_leaked_transfer_dos_and_unknown_chunk_ack() {
+    let mut rng = rand_core::OsRng;
+    let recv = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let rogue = PeerIdentity::generate(&mut rng);
+    let legit = MeshNode::bind(PeerIdentity::generate(&mut rng), "127.0.0.1:0").unwrap();
+    let dial = || {
+        let s = TcpStream::connect(recv.local_addr()).unwrap();
+        client_handshake(s, &rogue, &mut rand_core::OsRng).unwrap()
+    };
+    let send = |c: &mut ghostmesh_net::handshake::EncryptedStream, m: &NodeMessage| {
+        c.send_encrypted(&serde_json::to_vec(m).unwrap()).unwrap();
+    };
+
+    let mut s = dial();
+    let chunk = NodeMessage::SendFileChunk {
+        file_name: "u.bin".into(),
+        chunk_index: 0,
+        data: vec![1],
+    };
+    send(&mut s, &chunk);
+    assert!(s.recv_encrypted().is_err(), "unknown chunk must not Ack");
+    drop(s);
+
+    let payload = vec![0xAB; 80 * 1024];
+    for i in 0..MAX_ACTIVE_TRANSFERS {
+        let m = ChunkManifest::build(format!("leak_{i}.bin"), &payload, 64 * 1024).unwrap();
+        let mut conn = dial();
+        send(&mut conn, &NodeMessage::SendFileManifest { manifest: m });
+        let _ = conn.recv_encrypted().unwrap();
+    }
+    for _ in 0..40 {
+        if recv.transfer_states.lock().unwrap().is_empty() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert!(recv.transfer_states.lock().unwrap().is_empty());
+    legit
+        .send_file_to(recv.local_addr(), "legit.bin", b"ok")
+        .unwrap();
 }
