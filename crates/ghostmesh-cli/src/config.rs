@@ -3,8 +3,9 @@ use rand_core::OsRng;
 use std::collections::{BTreeSet, HashSet};
 use std::env;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub fn config_dir() -> Result<PathBuf, String> {
     if let Ok(dir) = env::var("GHOSTMESH_CONFIG_DIR") {
@@ -76,8 +77,7 @@ pub fn init_identity(dir: &Path, force: bool) -> Result<(PeerId, bool), String> 
     let mut rng = OsRng;
     let id = PeerIdentity::generate(&mut rng);
     let hex: String = id.seed_bytes().iter().map(|b| format!("{b:02x}")).collect();
-    fs::write(&key_path, format!("{hex}\n")).map_err(|e| format!("write identity: {e}"))?;
-    set_private_perms(&key_path)?;
+    write_identity_atomic(dir, &key_path, &format!("{hex}\n"))?;
     Ok((id.peer_id(), true))
 }
 
@@ -142,15 +142,37 @@ fn same_file_identity(_a: &fs::Metadata, _b: &fs::Metadata) -> bool {
     true
 }
 
-#[cfg(unix)]
-fn set_private_perms(path: &Path) -> Result<(), String> {
-    use std::os::unix::fs::PermissionsExt;
-    fs::set_permissions(path, fs::Permissions::from_mode(0o600))
-        .map_err(|e| format!("set permissions: {e}"))
-}
-
-#[cfg(not(unix))]
-fn set_private_perms(_path: &Path) -> Result<(), String> {
+fn write_identity_atomic(dir: &Path, key_path: &Path, content: &str) -> Result<(), String> {
+    if let Ok(meta) = fs::symlink_metadata(key_path) {
+        if meta.file_type().is_symlink() {
+            return Err("write identity: identity.key must not be a symlink".to_string());
+        }
+    }
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = dir.join(format!(".identity.key.tmp.{}.{seq}", std::process::id()));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|e| format!("write identity: {e}"))?;
+    if let Err(e) = file
+        .write_all(content.as_bytes())
+        .and_then(|_| file.sync_all())
+    {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("write identity: {e}"));
+    }
+    drop(file);
+    if let Err(e) = fs::rename(&tmp_path, key_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("write identity: {e}"));
+    }
     Ok(())
 }
 
