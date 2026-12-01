@@ -29,6 +29,12 @@ impl PNCounter {
     pub fn value(&self) -> i128 {
         sum_saturating(&self.increments).saturating_sub(sum_saturating(&self.decrements))
     }
+
+    /// Merges another replica state into `self` via component-wise maximum.
+    pub fn merge(&mut self, other: &Self) {
+        merge_maps(&mut self.increments, &other.increments);
+        merge_maps(&mut self.decrements, &other.decrements);
+    }
 }
 
 fn add_saturating(map: &mut BTreeMap<PeerId, u64>, peer: PeerId, delta: u64) {
@@ -41,4 +47,11 @@ fn add_saturating(map: &mut BTreeMap<PeerId, u64>, peer: PeerId, delta: u64) {
 fn sum_saturating(map: &BTreeMap<PeerId, u64>) -> i128 {
     map.values()
         .fold(0_i128, |acc, &v| acc.saturating_add(i128::from(v)))
+}
+
+fn merge_maps(target: &mut BTreeMap<PeerId, u64>, source: &BTreeMap<PeerId, u64>) {
+    for (&peer, &count) in source {
+        let entry = target.entry(peer).or_insert(0);
+        *entry = (*entry).max(count);
+    }
 }
