@@ -1,8 +1,10 @@
 //! LWW-Map and OR-Set CRDT synchronization helpers.
 
+use super::{lock_recover, touch_lru_peer};
 use ghostmesh_core::crdt::{HlcTimestamp, LwwMap};
 use ghostmesh_core::identity::PeerId;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Mutex;
 
 pub type LwwDigest = BTreeMap<String, HlcTimestamp>;
 pub(super) type PeerDigests = HashMap<PeerId, LwwDigest>;
@@ -28,4 +30,29 @@ pub(super) fn lww_delta_against(
         }
     }
     delta
+}
+
+pub(super) fn record_peer_digest_with_limits(
+    digests: &Mutex<PeerDigests>,
+    order: &Mutex<VecDeque<PeerId>>,
+    peer: PeerId,
+    incoming: &LwwDigest,
+    (max_peers, max_keys): (usize, usize),
+) {
+    if incoming.is_empty() || max_peers == 0 || max_keys == 0 {
+        return;
+    }
+    let mut map = lock_recover(digests);
+    let mut fifo = lock_recover(order);
+    let entry = touch_lru_peer(&mut map, &mut fifo, peer, max_peers);
+    for (k, &ts) in incoming {
+        if let Some(cur) = entry.get_mut(k) {
+            *cur = (*cur).max(ts);
+        } else {
+            while entry.len() >= max_keys {
+                entry.pop_first();
+            }
+            entry.insert(k.clone(), ts);
+        }
+    }
 }
