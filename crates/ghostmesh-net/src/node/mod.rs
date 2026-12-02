@@ -98,14 +98,12 @@ pub enum NodeMessage {
 
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
-use session::{classify_accept_error, AcceptErrorAction};
+use session::{classify_accept_error, AcceptErrorAction, WorkerEntry, WorkerGuard};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
-
-type WorkerEntry = (Option<TcpStream>, JoinHandle<()>);
 
 pub(super) fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
@@ -126,22 +124,6 @@ impl Drop for ShutdownCompleteGuard<'_> {
         self.1.notify_all();
     }
 }
-
-struct WorkerGuard {
-    id: u64,
-    slots: Arc<AtomicUsize>,
-    done: Arc<AtomicBool>,
-    workers: Arc<Mutex<HashMap<u64, WorkerEntry>>>,
-}
-
-impl Drop for WorkerGuard {
-    fn drop(&mut self) {
-        self.slots.fetch_sub(1, Ordering::SeqCst);
-        self.done.store(true, Ordering::SeqCst);
-        lock_recover(&self.workers).remove(&self.id);
-    }
-}
-
 
 pub use transfer::{ActiveTransferMeta, CompletedFileMeta, CompletedHandler};
 #[cfg(test)]
