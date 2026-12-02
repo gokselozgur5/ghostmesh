@@ -1,5 +1,6 @@
 //! LWW-Map and OR-Set CRDT synchronization helpers.
 
+use super::session::{SessionPending, SessionState};
 use super::{
     expect_ack, json_byte_len, lock_recover, recv_msg, send_msg, touch_lru_peer,
     validate_lww_map, MeshNode, NodeError, NodeMessage, MAX_CRDT_SYNC_BYTES, MAX_LWW_ENTRIES,
@@ -426,6 +427,66 @@ pub(super) fn handle_sync_or_set_chunk(
         merge_or_set_bounded(or_set, state, MAX_ORSET_ENTRIES)?;
     }
     Ok(())
+}
+
+pub(super) fn dispatch_sync_message(
+    enc: &mut EncryptedStream,
+    remote_peer: PeerId,
+    msg: NodeMessage,
+    pending: &mut SessionPending,
+    state: &SessionState,
+) -> Result<bool, NodeError> {
+    match msg {
+        NodeMessage::SyncLwwRequest { known, has_more } => {
+            return handle_sync_lww_request(
+                enc,
+                remote_peer,
+                known,
+                has_more,
+                &mut pending.lww_known,
+                &state.lww_map,
+                (&state.peer_digests, &state.peer_digest_order),
+                &state.shutdown,
+            );
+        }
+        NodeMessage::SyncLwwResponse { delta, has_more } => {
+            handle_sync_lww_response(
+                remote_peer,
+                delta,
+                has_more,
+                &mut pending.lww_delta,
+                &mut pending.lww_resp_bytes,
+                &state.lww_map,
+                (&state.peer_digests, &state.peer_digest_order),
+            )?;
+            send_msg(enc, &NodeMessage::Ack)?;
+        }
+        NodeMessage::SyncLwwDigestRequest => {
+            let digest = lww_summary(&lock_recover(&state.lww_map));
+            send_lww_digest_batches(enc, &digest, Some(&state.shutdown), |known, has_more| {
+                NodeMessage::SyncLwwDigestResponse { known, has_more }
+            })?;
+        }
+        NodeMessage::SyncLwwDigestResponse { .. } => {
+            return Err(NodeError::Protocol(
+                "unexpected SyncLwwDigestResponse".into(),
+            ));
+        }
+        NodeMessage::SyncOrSetRequest => {
+            let snapshot = lock_recover(&state.or_set).clone();
+            send_or_set_payload(enc, &snapshot, false, Some(&state.shutdown))?;
+        }
+        NodeMessage::SyncOrSetResponse { state: incoming } => {
+            merge_or_set_bounded(&state.or_set, incoming, MAX_ORSET_ENTRIES)?;
+            send_msg(enc, &NodeMessage::Ack)?;
+        }
+        NodeMessage::SyncOrSetChunk { data, has_more } => {
+            handle_sync_or_set_chunk(&data, has_more, &mut pending.or_set, &state.or_set)?;
+            send_msg(enc, &NodeMessage::Ack)?;
+        }
+        _ => {}
+    }
+    Ok(false)
 }
 
 impl MeshNode {
