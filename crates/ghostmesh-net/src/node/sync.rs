@@ -377,6 +377,34 @@ pub(super) fn handle_sync_lww_request(
     Ok(false)
 }
 
+pub(super) fn handle_sync_lww_response(
+    remote_peer: PeerId,
+    delta: LwwMap<String, String>,
+    has_more: bool,
+    pending: &mut Option<LwwMap<String, String>>,
+    resp_bytes: &mut usize,
+    lww_map: &Mutex<LwwMap<String, String>>,
+    digests: (&Mutex<PeerDigests>, &Mutex<VecDeque<PeerId>>),
+) -> Result<(), NodeError> {
+    if delta.entries().is_empty() && has_more {
+        return Err(NodeError::Protocol("empty SyncLwwResponse batch".into()));
+    }
+    *resp_bytes = resp_bytes.saturating_add(json_byte_len(&delta)?);
+    if *resp_bytes > MAX_CRDT_SYNC_BYTES {
+        return Err(NodeError::Protocol("oversized LWW sync payload".into()));
+    }
+    let mut acc = pending.take().unwrap_or_default();
+    merge_lww_guard(&mut acc, delta, MAX_LWW_ENTRIES)?;
+    if has_more {
+        *pending = Some(acc);
+    } else {
+        let summary = lww_summary(&acc);
+        merge_lww_bounded(lww_map, acc, MAX_LWW_ENTRIES)?;
+        record_peer_digest(digests.0, digests.1, remote_peer, &summary);
+    }
+    Ok(())
+}
+
 impl MeshNode {
     pub fn sync_lww_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
         let mut enc = self.connect_peer(peer_addr)?;
