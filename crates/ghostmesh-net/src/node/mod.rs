@@ -187,8 +187,8 @@ struct SessionState {
 
 
 
-pub type LwwDigest = BTreeMap<String, HlcTimestamp>;
-type PeerDigests = HashMap<PeerId, LwwDigest>;
+pub use sync::LwwDigest;
+use sync::{lww_delta_against, lww_summary, PeerDigests};
 
 fn touch_lru_peer<'a, V: Default>(
     map: &'a mut HashMap<PeerId, V>,
@@ -224,26 +224,6 @@ fn record_peer_rtt(
     let mut map = lock_recover(rtts);
     let mut fifo = lock_recover(order);
     *touch_lru_peer(&mut map, &mut fifo, peer, max_peers) = rtt_ms;
-}
-
-fn lww_summary(map: &LwwMap<String, String>) -> LwwDigest {
-    map.entries()
-        .iter()
-        .map(|(k, e)| (k.clone(), e.timestamp))
-        .collect()
-}
-
-fn lww_delta_against(map: &LwwMap<String, String>, known: &LwwDigest) -> LwwMap<String, String> {
-    let mut delta = LwwMap::new();
-    for (k, entry) in map.entries() {
-        if known.get(k).is_none_or(|ts| entry.timestamp > *ts) {
-            match &entry.value {
-                Some(v) => delta.set(k.clone(), v.clone(), entry.timestamp),
-                None => delta.delete(k.clone(), entry.timestamp),
-            }
-        }
-    }
-    delta
 }
 
 fn reset_peer_digest(
