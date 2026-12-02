@@ -191,8 +191,9 @@ pub use sync::LwwDigest;
 #[cfg(test)]
 use sync::{record_peer_digest_with_limits, split_lww_digest_batches, split_lww_map_batches};
 use sync::{
-    handle_sync_lww_request, handle_sync_lww_response, lww_summary, merge_or_set_bounded,
-    or_set_entries, send_lww_digest_batches, send_or_set_payload, PeerDigests,
+    handle_sync_lww_request, handle_sync_lww_response, handle_sync_or_set_chunk, lww_summary,
+    merge_or_set_bounded, or_set_entries, send_lww_digest_batches, send_or_set_payload,
+    PeerDigests,
 };
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
@@ -802,20 +803,7 @@ impl MeshNode {
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SyncOrSetChunk { data, has_more } => {
-                    if data.is_empty() && has_more {
-                        return Err(NodeError::Protocol("empty SyncOrSetChunk".into()));
-                    }
-                    let mut buf = pending_or_set.take().unwrap_or_default();
-                    if buf.len() + data.len() > MAX_CRDT_SYNC_BYTES {
-                        return Err(NodeError::Protocol("oversized OrSet sync payload".into()));
-                    }
-                    buf.extend_from_slice(&data);
-                    if has_more {
-                        pending_or_set = Some(buf);
-                    } else {
-                        let state: OrSet<String> = serde_json::from_slice(&buf)?;
-                        merge_or_set_bounded(&or_set, state, MAX_ORSET_ENTRIES)?;
-                    }
+                    handle_sync_or_set_chunk(&data, has_more, &mut pending_or_set, &or_set)?;
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SendFileManifest { manifest } => {
