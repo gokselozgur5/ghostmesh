@@ -405,6 +405,29 @@ pub(super) fn handle_sync_lww_response(
     Ok(())
 }
 
+pub(super) fn handle_sync_or_set_chunk(
+    data: &[u8],
+    has_more: bool,
+    pending: &mut Option<Vec<u8>>,
+    or_set: &Mutex<OrSet<String>>,
+) -> Result<(), NodeError> {
+    if data.is_empty() && has_more {
+        return Err(NodeError::Protocol("empty SyncOrSetChunk".into()));
+    }
+    let mut buf = pending.take().unwrap_or_default();
+    if buf.len() + data.len() > MAX_CRDT_SYNC_BYTES {
+        return Err(NodeError::Protocol("oversized OrSet sync payload".into()));
+    }
+    buf.extend_from_slice(data);
+    if has_more {
+        *pending = Some(buf);
+    } else {
+        let state: OrSet<String> = serde_json::from_slice(&buf)?;
+        merge_or_set_bounded(or_set, state, MAX_ORSET_ENTRIES)?;
+    }
+    Ok(())
+}
+
 impl MeshNode {
     pub fn sync_lww_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
         let mut enc = self.connect_peer(peer_addr)?;
