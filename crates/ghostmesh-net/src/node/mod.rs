@@ -100,14 +100,14 @@ use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
 #[cfg(test)]
 use session::record_peer_rtt;
-use session::{SessionState, WorkerEntry};
+use session::WorkerEntry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Shutdown, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
-pub(super) fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(in crate::node) fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -127,12 +127,12 @@ impl Drop for ShutdownCompleteGuard<'_> {
     }
 }
 
-pub use transfer::{ActiveTransferMeta, CompletedFileMeta, CompletedHandler};
+use transfer::CompletedStore;
 #[cfg(test)]
 use transfer::{
     finish_completed_file, store_completed_with_limits, CompletedFile, PeerTransferGuard,
 };
-use transfer::CompletedStore;
+pub use transfer::{ActiveTransferMeta, CompletedFileMeta, CompletedHandler};
 
 pub use sync::LwwDigest;
 #[cfg(test)]
@@ -141,7 +141,7 @@ use sync::{
 };
 use sync::{merge_or_set_bounded, or_set_entries, PeerDigests};
 
-pub(super) fn touch_lru_peer<'a, V: Default>(
+pub(in crate::node) fn touch_lru_peer<'a, V: Default>(
     map: &'a mut HashMap<PeerId, V>,
     order: &mut VecDeque<PeerId>,
     peer: PeerId,
@@ -178,7 +178,7 @@ impl io::Write for ByteCounter {
     }
 }
 
-pub(super) fn json_byte_len<T: Serialize>(value: &T) -> Result<usize, NodeError> {
+pub(in crate::node) fn json_byte_len<T: Serialize>(value: &T) -> Result<usize, NodeError> {
     let mut counter = ByteCounter(0);
     serde_json::to_writer(&mut counter, value)?;
     Ok(counter.0)
@@ -195,7 +195,7 @@ fn validate_lww_digest(digest: &LwwDigest) -> Result<(), NodeError> {
     digest.values().try_for_each(|&ts| validate_wire_hlc(ts))
 }
 
-pub(super) fn validate_lww_map(map: &LwwMap<String, String>) -> Result<(), NodeError> {
+pub(in crate::node) fn validate_lww_map(map: &LwwMap<String, String>) -> Result<(), NodeError> {
     map.entries()
         .values()
         .try_for_each(|e| validate_wire_hlc(e.timestamp))
@@ -210,22 +210,25 @@ fn validate_wire_message(msg: &NodeMessage) -> Result<(), NodeError> {
     }
 }
 
-pub(super) fn decode_msg(bytes: &[u8]) -> Result<NodeMessage, NodeError> {
+pub(in crate::node) fn decode_msg(bytes: &[u8]) -> Result<NodeMessage, NodeError> {
     let msg: NodeMessage = serde_json::from_slice(bytes)?;
     validate_wire_message(&msg)?;
     Ok(msg)
 }
 
-pub(super) fn send_msg(enc: &mut EncryptedStream, msg: &NodeMessage) -> Result<(), NodeError> {
+pub(in crate::node) fn send_msg(
+    enc: &mut EncryptedStream,
+    msg: &NodeMessage,
+) -> Result<(), NodeError> {
     enc.send_encrypted(&serde_json::to_vec(msg)?)?;
     Ok(())
 }
 
-pub(super) fn recv_msg(enc: &mut EncryptedStream) -> Result<NodeMessage, NodeError> {
+pub(in crate::node) fn recv_msg(enc: &mut EncryptedStream) -> Result<NodeMessage, NodeError> {
     decode_msg(&enc.recv_encrypted()?)
 }
 
-pub(super) fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
+pub(in crate::node) fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
     match recv_msg(enc)? {
         NodeMessage::Ack => Ok(()),
         _ => Err(NodeError::Protocol("expected Ack".into())),
