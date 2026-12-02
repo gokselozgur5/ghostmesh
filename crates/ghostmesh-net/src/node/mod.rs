@@ -190,7 +190,7 @@ impl Drop for PeerTransferGuard {
 }
 
 pub use transfer::{ActiveTransferMeta, CompletedFileMeta, CompletedHandler};
-use transfer::{store_completed_with_limits, CompletedFile, CompletedStore};
+use transfer::{finish_completed_file, store_completed_with_limits, CompletedFile, CompletedStore};
 
 #[derive(Clone)]
 struct SessionState {
@@ -208,22 +208,6 @@ struct SessionState {
 
 
 
-fn finish_completed_file(
-    completed: &Mutex<CompletedStore>,
-    handler: &Mutex<Option<CompletedHandler>>,
-    name: String,
-    bytes: Vec<u8>,
-    manifest: &ChunkManifest,
-) -> Result<(), NodeError> {
-    let cb = lock_recover(handler).clone();
-    if let Some(cb) = cb {
-        return cb(&name, &bytes);
-    }
-    let file = CompletedFile::from_manifest(bytes, manifest);
-    let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
-    store_completed_with_limits(completed, name, file, limits);
-    Ok(())
-}
 
 pub type LwwDigest = BTreeMap<String, HlcTimestamp>;
 type PeerDigests = HashMap<PeerId, LwwDigest>;
