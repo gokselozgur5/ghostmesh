@@ -996,59 +996,6 @@ impl MeshNode {
         })
     }
 
-    fn on_chunk(
-        session_id: u64,
-        chunk: (PeerId, &str, usize, &[u8]),
-        xfer: &Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
-        owners: &Arc<Mutex<HashMap<(PeerId, String), u64>>>,
-        completion: (
-            &Arc<Mutex<CompletedStore>>,
-            &Arc<Mutex<Option<CompletedHandler>>>,
-        ),
-    ) -> Result<bool, NodeError> {
-        let (completed, completed_handler) = completion;
-        let (peer, name, idx, data) = chunk;
-        let key = (peer, name.to_string());
-        let completed_state = {
-            let mut states = lock_recover(xfer);
-            let mut owner_map = lock_recover(owners);
-            let Some(state) = states.get_mut(&key) else {
-                return Err(NodeError::Protocol(format!("unknown transfer: {name}")));
-            };
-            if owner_map.get(&key).copied() != Some(session_id) {
-                return Err(NodeError::Protocol(format!(
-                    "transfer not owned by session: {name}"
-                )));
-            }
-            if state.is_chunk_received(idx) {
-                return Ok(false);
-            }
-            if let Err(err) = state.verify_and_store_chunk(idx, data) {
-                states.remove(&key);
-                owner_map.remove(&key);
-                return Err(err.into());
-            }
-            if state.is_complete() {
-                owner_map.remove(&key);
-                states.remove(&key)
-            } else {
-                None
-            }
-        };
-        if let Some(state) = completed_state {
-            let bytes = state.reassemble()?;
-            finish_completed_file(
-                completed,
-                completed_handler,
-                name.to_string(),
-                bytes,
-                &state.manifest,
-            )?;
-            return Ok(true);
-        }
-        Ok(false)
-    }
-
     fn handle_peer_session(
         session_id: u64,
         enc: &mut EncryptedStream,
