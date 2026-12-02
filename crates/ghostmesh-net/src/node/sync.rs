@@ -331,9 +331,7 @@ pub(super) fn handle_sync_lww_request(
     known: LwwDigest,
     has_more: bool,
     pending: &mut Option<(LwwDigest, usize)>,
-    lww_map: &Mutex<LwwMap<String, String>>,
-    digests: (&Mutex<PeerDigests>, &Mutex<VecDeque<PeerId>>),
-    shutdown: &AtomicBool,
+    state: &SessionState,
 ) -> Result<bool, NodeError> {
     if known.is_empty() && has_more {
         return Err(NodeError::Protocol("empty SyncLwwRequest batch".into()));
@@ -344,7 +342,7 @@ pub(super) fn handle_sync_lww_request(
         return Err(NodeError::Protocol("oversized LWW digest payload".into()));
     }
     {
-        let map = lock_recover(lww_map);
+        let map = lock_recover(&state.lww_map);
         for (k, ts) in known {
             if map.get_entry(&k).is_some() {
                 acc.entry(k).and_modify(|c| *c = (*c).max(ts)).or_insert(ts);
@@ -356,12 +354,17 @@ pub(super) fn handle_sync_lww_request(
         send_msg(enc, &NodeMessage::Ack)?;
         return Ok(false);
     }
-    record_peer_digest(digests.0, digests.1, remote_peer, &acc);
-    let delta = lww_delta_against(&lock_recover(lww_map), &acc);
+    record_peer_digest(
+        &state.peer_digests,
+        &state.peer_digest_order,
+        remote_peer,
+        &acc,
+    );
+    let delta = lww_delta_against(&lock_recover(&state.lww_map), &acc);
     let batches = split_lww_map_batches(&delta, MAX_SYNC_BATCH_BYTES)?;
     let total = batches.len();
     for (idx, batch) in batches.into_iter().enumerate() {
-        if shutdown.load(Ordering::SeqCst) {
+        if state.shutdown.load(Ordering::SeqCst) {
             return Ok(true);
         }
         let has_more = idx + 1 < total;
@@ -443,9 +446,7 @@ pub(super) fn dispatch_sync_message(
                 known,
                 has_more,
                 &mut pending.lww_known,
-                &state.lww_map,
-                (&state.peer_digests, &state.peer_digest_order),
-                &state.shutdown,
+                state,
             );
         }
         NodeMessage::SyncLwwResponse { delta, has_more } => {
