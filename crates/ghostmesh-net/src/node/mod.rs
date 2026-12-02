@@ -164,33 +164,11 @@ impl Drop for WorkerGuard {
     }
 }
 
-struct PeerTransferGuard {
-    session_id: u64,
-    peer: PeerId,
-    names: HashSet<String>,
-    states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
-    owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
-}
-
-impl Drop for PeerTransferGuard {
-    fn drop(&mut self) {
-        if self.names.is_empty() {
-            return;
-        }
-        let mut states = lock_recover(&self.states);
-        let mut owners = lock_recover(&self.owners);
-        for name in self.names.drain() {
-            let key = (self.peer, name);
-            if owners.get(&key).copied() == Some(self.session_id) {
-                owners.remove(&key);
-                states.remove(&key);
-            }
-        }
-    }
-}
 
 pub use transfer::{ActiveTransferMeta, CompletedFileMeta, CompletedHandler};
-use transfer::{finish_completed_file, store_completed_with_limits, CompletedFile, CompletedStore};
+#[cfg(test)]
+use transfer::{store_completed_with_limits, CompletedFile};
+use transfer::{finish_completed_file, CompletedStore, PeerTransferGuard};
 
 #[derive(Clone)]
 struct SessionState {
