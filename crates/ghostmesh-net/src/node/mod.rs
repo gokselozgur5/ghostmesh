@@ -173,7 +173,7 @@ use transfer::{handle_send_file_manifest, CompletedStore, PeerTransferGuard};
 #[derive(Clone)]
 struct SessionState {
     lww_map: Arc<Mutex<LwwMap<String, String>>>,
-    or_set: Arc<Mutex<OrSet<String>>>,
+    pub(super) or_set: Arc<Mutex<OrSet<String>>>,
     transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
     transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
     completed: Arc<Mutex<CompletedStore>>,
@@ -192,9 +192,8 @@ pub use sync::LwwDigest;
 use sync::{record_peer_digest_with_limits, split_lww_digest_batches};
 use sync::{
     lww_delta_against, lww_summary, merge_lww_bounded, merge_lww_guard, merge_or_set_bounded,
-    merge_or_set_guard, or_set_entries, record_peer_digest, recv_lww_digest, recv_or_set_payload,
-    reset_peer_digest, send_lww_digest_batches, send_or_set_payload, split_lww_map_batches,
-    validate_or_set, PeerDigests,
+    or_set_entries, record_peer_digest, recv_lww_digest, reset_peer_digest,
+    send_lww_digest_batches, send_or_set_payload, split_lww_map_batches, PeerDigests,
 };
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
@@ -304,7 +303,7 @@ pub struct MeshNode {
     pub identity: Arc<PeerIdentity>,
     pub local_addr: SocketAddr,
     lww_map: Arc<Mutex<LwwMap<String, String>>>,
-    or_set: Arc<Mutex<OrSet<String>>>,
+    pub(super) or_set: Arc<Mutex<OrSet<String>>>,
     peer_lww_digests: Arc<Mutex<PeerDigests>>,
     peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
     transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
@@ -976,21 +975,6 @@ impl MeshNode {
             );
         }
         Ok(())
-    }
-
-    /// Synchronizes OrSet state bidirectionally with the peer at `peer_addr`.
-    pub fn sync_or_set_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
-        let mut enc = self.connect_peer(peer_addr)?;
-        send_msg(&mut enc, &NodeMessage::SyncOrSetRequest)?;
-        let remote_state = recv_or_set_payload(&mut enc)?;
-        validate_or_set(&remote_state, MAX_ORSET_ENTRIES)?;
-        let my_state = {
-            let mut guard = lock_recover(&self.or_set);
-            let local = guard.clone();
-            merge_or_set_guard(&mut guard, remote_state, MAX_ORSET_ENTRIES)?;
-            local
-        };
-        send_or_set_payload(&mut enc, &my_state, true, None)
     }
 
     /// Probes `peer_addr` with an encrypted Ping/Pong, validates the nonce, and records RTT in ms.
