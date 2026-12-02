@@ -8,7 +8,7 @@ use ghostmesh_core::identity::PeerId;
 use ghostmesh_core::transfer::TransferState;
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -79,5 +79,32 @@ impl MeshNode {
             peer_digest_order: Arc::clone(&self.peer_digest_order),
             shutdown: Arc::clone(&self.shutdown),
         }
+    }
+
+    pub(super) fn start_accept_loop(&self, listener: TcpListener) -> JoinHandle<()> {
+        let identity = Arc::clone(&self.identity);
+        let state = self.session_state();
+        let trusted_peers = Arc::clone(&self.trusted_peers);
+        let active_peers = Arc::clone(&self.active_peers);
+        let shutdown = Arc::clone(&self.shutdown);
+        let workers = Arc::clone(&self.workers);
+
+        std::thread::spawn(move || {
+            Self::accept_loop_with(
+                &shutdown,
+                &active_peers,
+                &workers,
+                || listener.accept().map(|(s, _)| s),
+                |s, g| {
+                    Self::spawn_peer_worker(
+                        s,
+                        Arc::clone(&identity),
+                        state.clone(),
+                        Arc::clone(&trusted_peers),
+                        g,
+                    )
+                },
+            );
+        })
     }
 }

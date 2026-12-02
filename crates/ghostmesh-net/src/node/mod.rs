@@ -245,22 +245,22 @@ pub(super) fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
 pub struct MeshNode {
     pub identity: Arc<PeerIdentity>,
     pub local_addr: SocketAddr,
-    pub(super) lww_map: Arc<Mutex<LwwMap<String, String>>>,
-    pub(super) or_set: Arc<Mutex<OrSet<String>>>,
-    pub(super) peer_lww_digests: Arc<Mutex<PeerDigests>>,
-    pub(super) peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
-    pub(super) transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
-    pub(super) transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
-    pub(super) completed: Arc<Mutex<CompletedStore>>,
-    pub(super) completed_handler: Arc<Mutex<Option<CompletedHandler>>>,
-    pub(super) peer_rtts: Arc<Mutex<HashMap<PeerId, u64>>>,
-    pub(super) peer_rtt_order: Arc<Mutex<VecDeque<PeerId>>>,
-    pub(super) trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
-    pub(super) active_peers: Arc<AtomicUsize>,
-    pub(super) shutdown: Arc<AtomicBool>,
+    pub(in crate::node) lww_map: Arc<Mutex<LwwMap<String, String>>>,
+    pub(in crate::node) or_set: Arc<Mutex<OrSet<String>>>,
+    pub(in crate::node) peer_lww_digests: Arc<Mutex<PeerDigests>>,
+    pub(in crate::node) peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
+    pub(in crate::node) transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
+    pub(in crate::node) transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
+    pub(in crate::node) completed: Arc<Mutex<CompletedStore>>,
+    pub(in crate::node) completed_handler: Arc<Mutex<Option<CompletedHandler>>>,
+    pub(in crate::node) peer_rtts: Arc<Mutex<HashMap<PeerId, u64>>>,
+    pub(in crate::node) peer_rtt_order: Arc<Mutex<VecDeque<PeerId>>>,
+    pub(in crate::node) trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
+    pub(in crate::node) active_peers: Arc<AtomicUsize>,
+    pub(in crate::node) shutdown: Arc<AtomicBool>,
     shutdown_state: Mutex<ShutdownPhase>,
     shutdown_cv: Condvar,
-    pub(super) workers: Arc<Mutex<HashMap<u64, WorkerEntry>>>,
+    pub(in crate::node) workers: Arc<Mutex<HashMap<u64, WorkerEntry>>>,
     listener_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -502,34 +502,7 @@ impl MeshNode {
         lock_recover(&self.peer_lww_digests).get(&peer).cloned()
     }
 
-    fn start_accept_loop(&self, listener: TcpListener) -> JoinHandle<()> {
-        let identity = Arc::clone(&self.identity);
-        let state = self.session_state();
-        let trusted_peers = Arc::clone(&self.trusted_peers);
-        let active_peers = Arc::clone(&self.active_peers);
-        let shutdown = Arc::clone(&self.shutdown);
-        let workers = Arc::clone(&self.workers);
-
-        std::thread::spawn(move || {
-            Self::accept_loop_with(
-                &shutdown,
-                &active_peers,
-                &workers,
-                || listener.accept().map(|(s, _)| s),
-                |s, g| {
-                    Self::spawn_peer_worker(
-                        s,
-                        Arc::clone(&identity),
-                        state.clone(),
-                        Arc::clone(&trusted_peers),
-                        g,
-                    )
-                },
-            );
-        })
-    }
-
-    fn accept_loop_with(
+    pub(in crate::node) fn accept_loop_with(
         shutdown: &AtomicBool,
         active_peers: &Arc<AtomicUsize>,
         workers: &Arc<Mutex<HashMap<u64, WorkerEntry>>>,
@@ -605,7 +578,7 @@ impl MeshNode {
         }
     }
 
-    fn spawn_peer_worker(
+    pub(in crate::node) fn spawn_peer_worker(
         stream: TcpStream,
         identity: Arc<PeerIdentity>,
         state: SessionState,
