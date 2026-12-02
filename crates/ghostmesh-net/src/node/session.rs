@@ -2,13 +2,14 @@
 
 use super::sync::PeerDigests;
 use super::transfer::{CompletedHandler, CompletedStore};
-use super::{lock_recover, MeshNode, IO_TIMEOUT, MAX_CONCURRENT_PEERS};
+use super::{lock_recover, MeshNode, NodeError, IO_TIMEOUT, MAX_CONCURRENT_PEERS};
+use crate::handshake::{EncryptedStream, HandshakeError};
 use ghostmesh_core::crdt::{LwwMap, OrSet};
 use ghostmesh_core::identity::{PeerId, PeerIdentity};
 use ghostmesh_core::transfer::TransferState;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
-use std::net::{TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -212,5 +213,30 @@ impl MeshNode {
                 }
             }
         })
+    }
+
+    fn map_handshake_err(err: HandshakeError) -> NodeError {
+        match err {
+            HandshakeError::UntrustedPeer(id) => NodeError::UntrustedPeer(id),
+            other => NodeError::Handshake(other),
+        }
+    }
+
+    pub(in crate::node) fn connect_peer(
+        &self,
+        peer_addr: SocketAddr,
+    ) -> Result<EncryptedStream, NodeError> {
+        let stream = TcpStream::connect_timeout(&peer_addr, IO_TIMEOUT)?;
+        stream.set_read_timeout(Some(IO_TIMEOUT))?;
+        stream.set_write_timeout(Some(IO_TIMEOUT))?;
+        let mut rng = rand_core::OsRng;
+        let allowed = self.trusted_peers();
+        crate::handshake::client_handshake_with_allowlist(
+            stream,
+            &self.identity,
+            &mut rng,
+            allowed.as_ref(),
+        )
+        .map_err(Self::map_handshake_err)
     }
 }
