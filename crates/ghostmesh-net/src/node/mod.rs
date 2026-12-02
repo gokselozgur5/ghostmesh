@@ -502,47 +502,6 @@ impl MeshNode {
         lock_recover(&self.peer_lww_digests).get(&peer).cloned()
     }
 
-    pub(in crate::node) fn dispatch_accepted_stream(
-        stream: TcpStream,
-        next_id: &mut u64,
-        active_peers: &Arc<AtomicUsize>,
-        workers: &Arc<Mutex<HashMap<u64, WorkerEntry>>>,
-        spawn_worker: &mut impl FnMut(TcpStream, WorkerGuard) -> io::Result<JoinHandle<()>>,
-    ) {
-        if active_peers.load(Ordering::SeqCst) >= MAX_CONCURRENT_PEERS {
-            return;
-        }
-        active_peers.fetch_add(1, Ordering::SeqCst);
-        let _ = stream.set_nonblocking(false);
-        let _ = stream.set_read_timeout(Some(IO_TIMEOUT));
-        let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
-        *next_id += 1;
-        let dup = stream.try_clone().ok();
-        let done = Arc::new(AtomicBool::new(false));
-        let guard = WorkerGuard {
-            id: *next_id,
-            slots: Arc::clone(active_peers),
-            done: Arc::clone(&done),
-            workers: Arc::clone(workers),
-        };
-        let Ok(h) = spawn_worker(stream, guard) else {
-            std::thread::sleep(Duration::from_millis(15));
-            return;
-        };
-        let exited = {
-            let mut map = lock_recover(workers);
-            if done.load(Ordering::SeqCst) {
-                Some(h)
-            } else {
-                map.insert(*next_id, (dup, h));
-                None
-            }
-        };
-        if let Some(h) = exited {
-            let _ = h.join();
-        }
-    }
-
     pub(in crate::node) fn spawn_peer_worker(
         stream: TcpStream,
         identity: Arc<PeerIdentity>,
