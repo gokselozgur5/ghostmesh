@@ -192,8 +192,8 @@ pub use sync::LwwDigest;
 use sync::{record_peer_digest_with_limits, split_lww_digest_batches};
 use sync::{
     lww_delta_against, lww_summary, merge_lww_bounded, merge_lww_guard, merge_or_set_bounded,
-    or_set_entries, record_peer_digest, recv_lww_digest, reset_peer_digest,
-    send_lww_digest_batches, send_or_set_payload, split_lww_map_batches, PeerDigests,
+    or_set_entries, record_peer_digest, send_lww_digest_batches, send_or_set_payload,
+    split_lww_map_batches, PeerDigests,
 };
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
@@ -302,10 +302,10 @@ pub(super) fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
 pub struct MeshNode {
     pub identity: Arc<PeerIdentity>,
     pub local_addr: SocketAddr,
-    lww_map: Arc<Mutex<LwwMap<String, String>>>,
+    pub(super) lww_map: Arc<Mutex<LwwMap<String, String>>>,
     pub(super) or_set: Arc<Mutex<OrSet<String>>>,
-    peer_lww_digests: Arc<Mutex<PeerDigests>>,
-    peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
+    pub(super) peer_lww_digests: Arc<Mutex<PeerDigests>>,
+    pub(super) peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
     transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
     transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
     completed: Arc<Mutex<CompletedStore>>,
@@ -913,68 +913,6 @@ impl MeshNode {
             allowed.as_ref(),
         )
         .map_err(Self::map_handshake_err)
-    }
-
-    pub fn sync_lww_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
-        let mut enc = self.connect_peer(peer_addr)?;
-        let peer = enc.remote_peer();
-        let known = lww_summary(&lock_recover(&self.lww_map));
-        send_lww_digest_batches(&mut enc, &known, None, |known, has_more| {
-            NodeMessage::SyncLwwRequest { known, has_more }
-        })?;
-        let mut delta = LwwMap::new();
-        let mut pulled_bytes = 0usize;
-        loop {
-            let (batch, has_more) = match recv_msg(&mut enc)? {
-                NodeMessage::SyncLwwResponse { delta, has_more } => (delta, has_more),
-                _ => return Err(NodeError::Protocol("expected SyncLwwResponse".into())),
-            };
-            if batch.entries().is_empty() && has_more {
-                return Err(NodeError::Protocol("empty SyncLwwResponse batch".into()));
-            }
-            pulled_bytes = pulled_bytes.saturating_add(json_byte_len(&batch)?);
-            if pulled_bytes > MAX_CRDT_SYNC_BYTES {
-                return Err(NodeError::Protocol("oversized LWW sync payload".into()));
-            }
-            merge_lww_guard(&mut delta, batch, MAX_LWW_ENTRIES)?;
-            if !has_more {
-                break;
-            }
-            send_msg(&mut enc, &NodeMessage::Ack)?;
-        }
-        send_msg(&mut enc, &NodeMessage::SyncLwwDigestRequest)?;
-        let peer_known = recv_lww_digest(&mut enc, lww_summary(&delta))?;
-        let my_delta = {
-            let mut guard = lock_recover(&self.lww_map);
-            let local_delta = lww_delta_against(&guard, &peer_known);
-            merge_lww_guard(&mut guard, delta, MAX_LWW_ENTRIES)?;
-            local_delta
-        };
-        reset_peer_digest(
-            &self.peer_lww_digests,
-            &self.peer_digest_order,
-            peer,
-            &peer_known,
-        );
-        let batches = split_lww_map_batches(&my_delta, MAX_SYNC_BATCH_BYTES)?;
-        let total = batches.len();
-        for (idx, batch) in batches.into_iter().enumerate() {
-            let has_more = idx + 1 < total;
-            let pushed_summary = lww_summary(&batch);
-            let msg = NodeMessage::SyncLwwResponse {
-                delta: batch,
-                has_more,
-            };
-            send_msg(&mut enc, &msg)?;
-            expect_ack(&mut enc)?;
-            record_peer_digest(
-                &self.peer_lww_digests,
-                &self.peer_digest_order,
-                peer,
-                &pushed_summary,
-            );
-        }
-        Ok(())
     }
 
     /// Probes `peer_addr` with an encrypted Ping/Pong, validates the nonce, and records RTT in ms.
