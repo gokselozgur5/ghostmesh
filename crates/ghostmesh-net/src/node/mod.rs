@@ -8,7 +8,7 @@ use ghostmesh_core::identity::PeerId;
 use ghostmesh_core::transfer::{ChunkManifest, TransferError};
 use serde::{Deserialize, Serialize};
 use std::io;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use thiserror::Error;
 
 pub const MAX_TRANSFER_BYTES: u64 = 64 * 1024 * 1024;
@@ -98,9 +98,11 @@ pub enum NodeMessage {
 
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
+#[cfg(test)]
+use session::record_peer_rtt;
 use session::{SessionState, WorkerEntry};
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
@@ -161,18 +163,6 @@ pub(super) fn touch_lru_peer<'a, V: Default>(
     }
     order.push_back(peer);
     map.entry(peer).or_default()
-}
-
-fn record_peer_rtt(
-    rtts: &Mutex<HashMap<PeerId, u64>>,
-    order: &Mutex<VecDeque<PeerId>>,
-    peer: PeerId,
-    rtt_ms: u64,
-    max_peers: usize,
-) {
-    let mut map = lock_recover(rtts);
-    let mut fifo = lock_recover(order);
-    *touch_lru_peer(&mut map, &mut fifo, peer, max_peers) = rtt_ms;
 }
 
 struct ByteCounter(usize);
@@ -638,31 +628,6 @@ impl MeshNode {
         Ok(())
     }
 
-    /// Probes `peer_addr` with an encrypted Ping/Pong, validates the nonce, and records RTT in ms.
-    pub fn ping_peer(&self, peer_addr: SocketAddr) -> Result<u64, NodeError> {
-        let mut enc = self.connect_peer(peer_addr)?;
-        let remote_peer = enc.remote_peer();
-        let nonce = rand_core::RngCore::next_u64(&mut rand_core::OsRng);
-        let started = Instant::now();
-        send_msg(&mut enc, &NodeMessage::Ping { nonce })?;
-        let resp = recv_msg(&mut enc)?;
-        let rtt_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        match resp {
-            NodeMessage::Pong { nonce: reply } if reply == nonce => {}
-            NodeMessage::Pong { .. } => {
-                return Err(NodeError::Protocol("pong nonce mismatch".into()));
-            }
-            _ => return Err(NodeError::Protocol("expected Pong".into())),
-        }
-        record_peer_rtt(
-            &self.peer_rtts,
-            &self.peer_rtt_order,
-            remote_peer,
-            rtt_ms,
-            MAX_PEER_RTTS,
-        );
-        Ok(rtt_ms)
-    }
 }
 
 impl Drop for MeshNode {
@@ -674,6 +639,7 @@ impl Drop for MeshNode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpStream;
 
     #[test]
     fn store_completed_enforces_fifo_byte_and_count_limits() {
