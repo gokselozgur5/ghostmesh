@@ -1,6 +1,6 @@
 //! Chunked file transfer tracking and completed file storage.
 
-use super::{lock_recover, NodeError};
+use super::{lock_recover, NodeError, MAX_COMPLETED_BYTES, MAX_COMPLETED_FILES};
 use ghostmesh_core::identity::PeerId;
 use ghostmesh_core::transfer::ChunkManifest;
 use std::collections::{HashMap, VecDeque};
@@ -71,4 +71,21 @@ pub(super) fn store_completed_with_limits(
     }
     store.order.push_back(name.clone());
     store.files.insert(name, file);
+}
+
+pub(super) fn finish_completed_file(
+    completed: &Mutex<CompletedStore>,
+    handler: &Mutex<Option<CompletedHandler>>,
+    name: String,
+    bytes: Vec<u8>,
+    manifest: &ChunkManifest,
+) -> Result<(), NodeError> {
+    let cb = lock_recover(handler).clone();
+    if let Some(cb) = cb {
+        return cb(&name, &bytes);
+    }
+    let file = CompletedFile::from_manifest(bytes, manifest);
+    let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
+    store_completed_with_limits(completed, name, file, limits);
+    Ok(())
 }
