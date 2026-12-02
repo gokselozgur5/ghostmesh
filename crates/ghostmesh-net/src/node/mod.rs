@@ -191,9 +191,9 @@ pub use sync::LwwDigest;
 #[cfg(test)]
 use sync::{record_peer_digest_with_limits, split_lww_digest_batches};
 use sync::{
-    lww_delta_against, lww_summary, record_peer_digest, recv_lww_digest, recv_or_set_payload,
-    reset_peer_digest, send_lww_digest_batches, send_or_set_payload, split_lww_map_batches,
-    PeerDigests,
+    lww_delta_against, lww_summary, or_set_entries, record_peer_digest, recv_lww_digest,
+    recv_or_set_payload, reset_peer_digest, send_lww_digest_batches, send_or_set_payload,
+    split_lww_map_batches, validate_or_set, PeerDigests,
 };
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
@@ -297,17 +297,6 @@ pub(super) fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
         NodeMessage::Ack => Ok(()),
         _ => Err(NodeError::Protocol("expected Ack".into())),
     }
-}
-
-fn or_set_entries(set: &OrSet<String>) -> usize {
-    set.record_count().saturating_add(set.tombstone_count())
-}
-
-fn validate_or_set(set: &OrSet<String>, max_entries: usize) -> Result<(), NodeError> {
-    if or_set_entries(set) > max_entries {
-        return Err(NodeError::Protocol("oversized OrSet state".into()));
-    }
-    Ok(())
 }
 
 fn merge_or_set_guard(
