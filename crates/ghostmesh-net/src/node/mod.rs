@@ -134,12 +134,10 @@ use transfer::{handle_send_file_manifest, CompletedStore, PeerTransferGuard};
 
 pub use sync::LwwDigest;
 #[cfg(test)]
-use sync::{record_peer_digest_with_limits, split_lww_digest_batches, split_lww_map_batches};
 use sync::{
-    handle_sync_lww_request, handle_sync_lww_response, handle_sync_or_set_chunk, lww_summary,
-    merge_or_set_bounded, or_set_entries, send_lww_digest_batches, send_or_set_payload,
-    PeerDigests,
+    lww_summary, record_peer_digest_with_limits, split_lww_digest_batches, split_lww_map_batches,
 };
+use sync::{dispatch_sync_message, merge_or_set_bounded, or_set_entries, PeerDigests};
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
     map: &'a mut HashMap<PeerId, V>,
@@ -498,83 +496,34 @@ impl MeshNode {
         state: SessionState,
     ) -> Result<(), NodeError> {
         let remote_peer = enc.remote_peer();
-        let SessionState {
-            lww_map,
-            or_set,
-            transfer_states,
-            transfer_owners,
-            completed,
-            completed_handler,
-            peer_digests,
-            peer_digest_order,
-            shutdown,
-        } = state;
         let mut transfer_guard = PeerTransferGuard {
             session_id,
             peer: remote_peer,
             names: HashSet::new(),
-            states: Arc::clone(&transfer_states),
-            owners: Arc::clone(&transfer_owners),
+            states: Arc::clone(&state.transfer_states),
+            owners: Arc::clone(&state.transfer_owners),
         };
         let mut pending = SessionPending::default();
-        while !shutdown.load(Ordering::SeqCst) {
+        while !state.shutdown.load(Ordering::SeqCst) {
             let Ok(plaintext) = enc.recv_encrypted() else {
                 break;
             };
-            if shutdown.load(Ordering::SeqCst) {
+            if state.shutdown.load(Ordering::SeqCst) {
                 break;
             }
             let msg = decode_msg(&plaintext)?;
             pending.validate_continuation(&msg)?;
             match msg {
-                NodeMessage::SyncLwwRequest { known, has_more } => {
-                    if handle_sync_lww_request(
-                        enc,
-                        remote_peer,
-                        known,
-                        has_more,
-                        &mut pending.lww_known,
-                        &lww_map,
-                        (&peer_digests, &peer_digest_order),
-                        &shutdown,
-                    )? {
+                msg @ (NodeMessage::SyncLwwRequest { .. }
+                | NodeMessage::SyncLwwResponse { .. }
+                | NodeMessage::SyncLwwDigestRequest
+                | NodeMessage::SyncLwwDigestResponse { .. }
+                | NodeMessage::SyncOrSetRequest
+                | NodeMessage::SyncOrSetResponse { .. }
+                | NodeMessage::SyncOrSetChunk { .. }) => {
+                    if dispatch_sync_message(enc, remote_peer, msg, &mut pending, &state)? {
                         return Ok(());
                     }
-                }
-                NodeMessage::SyncLwwResponse { delta, has_more } => {
-                    handle_sync_lww_response(
-                        remote_peer,
-                        delta,
-                        has_more,
-                        &mut pending.lww_delta,
-                        &mut pending.lww_resp_bytes,
-                        &lww_map,
-                        (&peer_digests, &peer_digest_order),
-                    )?;
-                    send_msg(enc, &NodeMessage::Ack)?;
-                }
-                NodeMessage::SyncLwwDigestRequest => {
-                    let digest = lww_summary(&lock_recover(&lww_map));
-                    send_lww_digest_batches(enc, &digest, Some(&shutdown), |known, has_more| {
-                        NodeMessage::SyncLwwDigestResponse { known, has_more }
-                    })?;
-                }
-                NodeMessage::SyncLwwDigestResponse { .. } => {
-                    return Err(NodeError::Protocol(
-                        "unexpected SyncLwwDigestResponse".into(),
-                    ));
-                }
-                NodeMessage::SyncOrSetRequest => {
-                    let state = lock_recover(&or_set).clone();
-                    send_or_set_payload(enc, &state, false, Some(&shutdown))?;
-                }
-                NodeMessage::SyncOrSetResponse { state } => {
-                    merge_or_set_bounded(&or_set, state, MAX_ORSET_ENTRIES)?;
-                    send_msg(enc, &NodeMessage::Ack)?;
-                }
-                NodeMessage::SyncOrSetChunk { data, has_more } => {
-                    handle_sync_or_set_chunk(&data, has_more, &mut pending.or_set, &or_set)?;
-                    send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SendFileManifest { manifest } => {
                     handle_send_file_manifest(
@@ -582,7 +531,7 @@ impl MeshNode {
                         remote_peer,
                         manifest,
                         &mut transfer_guard,
-                        (&completed, &completed_handler),
+                        (&state.completed, &state.completed_handler),
                     )?;
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
@@ -594,9 +543,9 @@ impl MeshNode {
                     if Self::on_chunk(
                         session_id,
                         (remote_peer, &file_name, chunk_index, &data),
-                        &transfer_states,
-                        &transfer_owners,
-                        (&completed, &completed_handler),
+                        &state.transfer_states,
+                        &state.transfer_owners,
+                        (&state.completed, &state.completed_handler),
                     )? {
                         transfer_guard.names.remove(&file_name);
                     }
