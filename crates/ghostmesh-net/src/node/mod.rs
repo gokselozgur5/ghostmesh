@@ -190,7 +190,10 @@ struct SessionState {
 pub use sync::LwwDigest;
 #[cfg(test)]
 use sync::record_peer_digest_with_limits;
-use sync::{lww_delta_against, lww_summary, record_peer_digest, reset_peer_digest, PeerDigests};
+use sync::{
+    batch_entries, lww_delta_against, lww_summary, record_peer_digest, reset_peer_digest,
+    PeerDigests,
+};
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
     map: &'a mut HashMap<PeerId, V>,
@@ -241,37 +244,10 @@ impl io::Write for ByteCounter {
     }
 }
 
-fn json_byte_len<T: Serialize>(value: &T) -> Result<usize, NodeError> {
+pub(super) fn json_byte_len<T: Serialize>(value: &T) -> Result<usize, NodeError> {
     let mut counter = ByteCounter(0);
     serde_json::to_writer(&mut counter, value)?;
     Ok(counter.0)
-}
-
-fn batch_entries<I, K, V, C, F>(iter: I, max_bytes: usize, mut push: F) -> Result<Vec<C>, NodeError>
-where
-    I: IntoIterator<Item = (K, V)>,
-    K: Serialize,
-    V: Serialize,
-    C: Default,
-    F: FnMut(&mut C, K, V),
-{
-    let budget = max_bytes.saturating_sub(128).max(1);
-    let (mut batches, mut cur, mut bytes, mut count) = (Vec::new(), C::default(), 0usize, 0usize);
-    for (k, v) in iter {
-        let entry_bytes = json_byte_len(&(&k, &v))? + 1;
-        if count > 0 && bytes + entry_bytes > budget {
-            batches.push(std::mem::take(&mut cur));
-            bytes = 0;
-            count = 0;
-        }
-        push(&mut cur, k, v);
-        bytes += entry_bytes;
-        count += 1;
-    }
-    if count > 0 || batches.is_empty() {
-        batches.push(cur);
-    }
-    Ok(batches)
 }
 
 fn split_lww_digest_batches(

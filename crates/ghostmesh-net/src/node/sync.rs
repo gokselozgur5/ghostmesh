@@ -1,8 +1,9 @@
 //! LWW-Map and OR-Set CRDT synchronization helpers.
 
-use super::{lock_recover, touch_lru_peer, MAX_PEER_DIGEST_KEYS, MAX_PEER_DIGEST_PEERS};
+use super::{json_byte_len, lock_recover, touch_lru_peer, NodeError, MAX_PEER_DIGEST_KEYS, MAX_PEER_DIGEST_PEERS};
 use ghostmesh_core::crdt::{HlcTimestamp, LwwMap};
 use ghostmesh_core::identity::PeerId;
+use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Mutex;
 
@@ -76,4 +77,35 @@ pub(super) fn reset_peer_digest(
     lock_recover(digests).remove(&peer);
     lock_recover(order).retain(|p| *p != peer);
     record_peer_digest(digests, order, peer, fresh);
+}
+
+pub(super) fn batch_entries<I, K, V, C, F>(
+    iter: I,
+    max_bytes: usize,
+    mut push: F,
+) -> Result<Vec<C>, NodeError>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: Serialize,
+    V: Serialize,
+    C: Default,
+    F: FnMut(&mut C, K, V),
+{
+    let budget = max_bytes.saturating_sub(128).max(1);
+    let (mut batches, mut cur, mut bytes, mut count) = (Vec::new(), C::default(), 0usize, 0usize);
+    for (k, v) in iter {
+        let entry_bytes = json_byte_len(&(&k, &v))? + 1;
+        if count > 0 && bytes + entry_bytes > budget {
+            batches.push(std::mem::take(&mut cur));
+            bytes = 0;
+            count = 0;
+        }
+        push(&mut cur, k, v);
+        bytes += entry_bytes;
+        count += 1;
+    }
+    if count > 0 || batches.is_empty() {
+        batches.push(cur);
+    }
+    Ok(batches)
 }
