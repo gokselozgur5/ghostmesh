@@ -191,8 +191,9 @@ pub use sync::LwwDigest;
 #[cfg(test)]
 use sync::{record_peer_digest_with_limits, split_lww_digest_batches};
 use sync::{
-    lww_delta_against, lww_summary, record_peer_digest, recv_lww_digest, reset_peer_digest,
-    send_lww_digest_batches, send_or_set_payload, split_lww_map_batches, PeerDigests,
+    lww_delta_against, lww_summary, record_peer_digest, recv_lww_digest, recv_or_set_payload,
+    reset_peer_digest, send_lww_digest_batches, send_or_set_payload, split_lww_map_batches,
+    PeerDigests,
 };
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
@@ -364,32 +365,6 @@ fn merge_lww_bounded(
     max_entries: usize,
 ) -> Result<(), NodeError> {
     merge_lww_guard(&mut lock_recover(target), incoming, max_entries)
-}
-
-fn recv_or_set_payload(enc: &mut EncryptedStream) -> Result<OrSet<String>, NodeError> {
-    let (mut buf, mut has_more) = match recv_msg(enc)? {
-        NodeMessage::SyncOrSetResponse { state } => return Ok(state),
-        NodeMessage::SyncOrSetChunk { data, has_more } => {
-            if (data.is_empty() && has_more) || data.len() > MAX_CRDT_SYNC_BYTES {
-                return Err(NodeError::Protocol("invalid SyncOrSetChunk".into()));
-            }
-            (data, has_more)
-        }
-        _ => return Err(NodeError::Protocol("expected SyncOrSetResponse".into())),
-    };
-    while has_more {
-        send_msg(enc, &NodeMessage::Ack)?;
-        let (data, more) = match recv_msg(enc)? {
-            NodeMessage::SyncOrSetChunk { data, has_more } => (data, has_more),
-            _ => return Err(NodeError::Protocol("expected SyncOrSetChunk".into())),
-        };
-        if (data.is_empty() && more) || buf.len() + data.len() > MAX_CRDT_SYNC_BYTES {
-            return Err(NodeError::Protocol("oversized OrSet sync payload".into()));
-        }
-        buf.extend_from_slice(&data);
-        has_more = more;
-    }
-    Ok(serde_json::from_slice(&buf)?)
 }
 
 pub struct MeshNode {

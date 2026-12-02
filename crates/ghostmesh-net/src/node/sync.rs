@@ -228,3 +228,29 @@ pub(super) fn send_or_set_payload(
     }
     Ok(())
 }
+
+pub(super) fn recv_or_set_payload(enc: &mut EncryptedStream) -> Result<OrSet<String>, NodeError> {
+    let (mut buf, mut has_more) = match recv_msg(enc)? {
+        NodeMessage::SyncOrSetResponse { state } => return Ok(state),
+        NodeMessage::SyncOrSetChunk { data, has_more } => {
+            if (data.is_empty() && has_more) || data.len() > MAX_CRDT_SYNC_BYTES {
+                return Err(NodeError::Protocol("invalid SyncOrSetChunk".into()));
+            }
+            (data, has_more)
+        }
+        _ => return Err(NodeError::Protocol("expected SyncOrSetResponse".into())),
+    };
+    while has_more {
+        send_msg(enc, &NodeMessage::Ack)?;
+        let (data, more) = match recv_msg(enc)? {
+            NodeMessage::SyncOrSetChunk { data, has_more } => (data, has_more),
+            _ => return Err(NodeError::Protocol("expected SyncOrSetChunk".into())),
+        };
+        if (data.is_empty() && more) || buf.len() + data.len() > MAX_CRDT_SYNC_BYTES {
+            return Err(NodeError::Protocol("oversized OrSet sync payload".into()));
+        }
+        buf.extend_from_slice(&data);
+        has_more = more;
+    }
+    Ok(serde_json::from_slice(&buf)?)
+}
