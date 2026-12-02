@@ -191,8 +191,8 @@ pub use sync::LwwDigest;
 #[cfg(test)]
 use sync::record_peer_digest_with_limits;
 use sync::{
-    batch_entries, lww_delta_against, lww_summary, record_peer_digest, reset_peer_digest,
-    PeerDigests,
+    lww_delta_against, lww_summary, record_peer_digest, reset_peer_digest,
+    split_lww_digest_batches, split_lww_map_batches, PeerDigests,
 };
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
@@ -248,33 +248,6 @@ pub(super) fn json_byte_len<T: Serialize>(value: &T) -> Result<usize, NodeError>
     let mut counter = ByteCounter(0);
     serde_json::to_writer(&mut counter, value)?;
     Ok(counter.0)
-}
-
-fn split_lww_digest_batches(
-    digest: &LwwDigest,
-    max_bytes: usize,
-) -> Result<Vec<LwwDigest>, NodeError> {
-    batch_entries(
-        digest.iter().map(|(k, &ts)| (k.clone(), ts)),
-        max_bytes,
-        |b: &mut LwwDigest, k, ts| {
-            b.insert(k, ts);
-        },
-    )
-}
-
-fn split_lww_map_batches(
-    map: &LwwMap<String, String>,
-    max_bytes: usize,
-) -> Result<Vec<LwwMap<String, String>>, NodeError> {
-    batch_entries(
-        map.entries().iter().map(|(k, e)| (k.clone(), e.clone())),
-        max_bytes,
-        |b: &mut LwwMap<String, String>, k, e| match e.value {
-            Some(v) => b.set(k, v, e.timestamp),
-            None => b.delete(k, e.timestamp),
-        },
-    )
 }
 
 fn validate_wire_hlc(ts: HlcTimestamp) -> Result<(), NodeError> {

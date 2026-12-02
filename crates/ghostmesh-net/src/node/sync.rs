@@ -109,3 +109,30 @@ where
     }
     Ok(batches)
 }
+
+pub(super) fn split_lww_digest_batches(
+    digest: &LwwDigest,
+    max_bytes: usize,
+) -> Result<Vec<LwwDigest>, NodeError> {
+    batch_entries(
+        digest.iter().map(|(k, &ts)| (k.clone(), ts)),
+        max_bytes,
+        |b: &mut LwwDigest, k, ts| {
+            b.insert(k, ts);
+        },
+    )
+}
+
+pub(super) fn split_lww_map_batches(
+    map: &LwwMap<String, String>,
+    max_bytes: usize,
+) -> Result<Vec<LwwMap<String, String>>, NodeError> {
+    batch_entries(
+        map.entries().iter().map(|(k, e)| (k.clone(), e.clone())),
+        max_bytes,
+        |b: &mut LwwMap<String, String>, k, e| match e.value {
+            Some(v) => b.set(k, v, e.timestamp),
+            None => b.delete(k, e.timestamp),
+        },
+    )
+}
