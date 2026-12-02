@@ -98,6 +98,7 @@ pub enum NodeMessage {
 
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
+use session::{classify_accept_error, AcceptErrorAction};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -105,29 +106,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::JoinHandle;
 
 type WorkerEntry = (Option<TcpStream>, JoinHandle<()>);
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum AcceptErrorAction {
-    Continue,
-    Backoff,
-    Break,
-}
-
-fn classify_accept_error(err: &io::Error) -> AcceptErrorAction {
-    match err.kind() {
-        io::ErrorKind::Interrupted
-        | io::ErrorKind::ConnectionAborted
-        | io::ErrorKind::ConnectionReset
-        | io::ErrorKind::TimedOut => AcceptErrorAction::Continue,
-        io::ErrorKind::WouldBlock | io::ErrorKind::OutOfMemory | io::ErrorKind::ResourceBusy => {
-            AcceptErrorAction::Backoff
-        }
-        _ if cfg!(unix) && matches!(err.raw_os_error(), Some(23 | 24)) => {
-            AcceptErrorAction::Backoff
-        }
-        _ => AcceptErrorAction::Break,
-    }
-}
 
 pub(super) fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
