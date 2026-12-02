@@ -1,8 +1,9 @@
 //! LWW-Map and OR-Set CRDT synchronization helpers.
 
 use super::{
-    expect_ack, json_byte_len, lock_recover, send_msg, touch_lru_peer, NodeError, NodeMessage,
-    MAX_PEER_DIGEST_KEYS, MAX_PEER_DIGEST_PEERS, MAX_SYNC_BATCH_BYTES,
+    expect_ack, json_byte_len, lock_recover, recv_msg, send_msg, touch_lru_peer, NodeError,
+    NodeMessage, MAX_CRDT_SYNC_BYTES, MAX_LWW_ENTRIES, MAX_PEER_DIGEST_KEYS,
+    MAX_PEER_DIGEST_PEERS, MAX_SYNC_BATCH_BYTES,
 };
 use crate::handshake::EncryptedStream;
 use ghostmesh_core::crdt::{HlcTimestamp, LwwMap};
@@ -161,4 +162,33 @@ pub(super) fn send_lww_digest_batches(
         }
     }
     Ok(())
+}
+
+pub(super) fn recv_lww_digest(
+    enc: &mut EncryptedStream,
+    mut acc: LwwDigest,
+) -> Result<LwwDigest, NodeError> {
+    let mut bytes = 0usize;
+    loop {
+        let NodeMessage::SyncLwwDigestResponse { known, has_more } = recv_msg(enc)? else {
+            return Err(NodeError::Protocol("expected SyncLwwDigestResponse".into()));
+        };
+        bytes = bytes.saturating_add(json_byte_len(&known)?);
+        if (known.is_empty() && has_more)
+            || bytes > MAX_CRDT_SYNC_BYTES
+            || known.len() > MAX_LWW_ENTRIES
+        {
+            return Err(NodeError::Protocol("invalid SyncLwwDigestResponse".into()));
+        }
+        for (k, ts) in known {
+            acc.entry(k).and_modify(|c| *c = (*c).max(ts)).or_insert(ts);
+        }
+        if acc.len() > MAX_LWW_ENTRIES {
+            return Err(NodeError::Protocol("LWW digest capacity exceeded".into()));
+        }
+        if !has_more {
+            return Ok(acc);
+        }
+        send_msg(enc, &NodeMessage::Ack)?;
+    }
 }
