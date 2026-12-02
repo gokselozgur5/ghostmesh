@@ -191,9 +191,10 @@ pub use sync::LwwDigest;
 #[cfg(test)]
 use sync::{record_peer_digest_with_limits, split_lww_digest_batches};
 use sync::{
-    lww_delta_against, lww_summary, or_set_entries, record_peer_digest, recv_lww_digest,
-    recv_or_set_payload, reset_peer_digest, send_lww_digest_batches, send_or_set_payload,
-    split_lww_map_batches, validate_or_set, PeerDigests,
+    lww_delta_against, lww_summary, merge_or_set_bounded, merge_or_set_guard, or_set_entries,
+    record_peer_digest, recv_lww_digest, recv_or_set_payload, reset_peer_digest,
+    send_lww_digest_batches, send_or_set_payload, split_lww_map_batches, validate_or_set,
+    PeerDigests,
 };
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
@@ -297,34 +298,6 @@ pub(super) fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
         NodeMessage::Ack => Ok(()),
         _ => Err(NodeError::Protocol("expected Ack".into())),
     }
-}
-
-fn merge_or_set_guard(
-    guard: &mut OrSet<String>,
-    incoming: OrSet<String>,
-    max_entries: usize,
-) -> Result<(), NodeError> {
-    validate_or_set(&incoming, max_entries)?;
-    if or_set_entries(guard).saturating_add(or_set_entries(&incoming)) <= max_entries {
-        guard.merge(incoming);
-        return Ok(());
-    }
-    let mut candidate = guard.clone();
-    candidate.merge(incoming);
-    if or_set_entries(&candidate) > max_entries {
-        return Err(NodeError::Protocol("OrSet capacity exceeded".into()));
-    }
-    *guard = candidate;
-    Ok(())
-}
-
-fn merge_or_set_bounded(
-    target: &Mutex<OrSet<String>>,
-    incoming: OrSet<String>,
-    max_entries: usize,
-) -> Result<(), NodeError> {
-    validate_or_set(&incoming, max_entries)?;
-    merge_or_set_guard(&mut lock_recover(target), incoming, max_entries)
 }
 
 fn merge_lww_guard(
