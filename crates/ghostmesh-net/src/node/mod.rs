@@ -130,7 +130,7 @@ impl Drop for ShutdownCompleteGuard<'_> {
 pub use transfer::{ActiveTransferMeta, CompletedFileMeta, CompletedHandler};
 #[cfg(test)]
 use transfer::{finish_completed_file, store_completed_with_limits, CompletedFile};
-use transfer::{handle_send_file_manifest, CompletedStore, PeerTransferGuard};
+use transfer::{dispatch_transfer_message, CompletedStore, PeerTransferGuard};
 
 pub use sync::LwwDigest;
 #[cfg(test)]
@@ -525,31 +525,16 @@ impl MeshNode {
                         return Ok(());
                     }
                 }
-                NodeMessage::SendFileManifest { manifest } => {
-                    handle_send_file_manifest(
+                msg @ (NodeMessage::SendFileManifest { .. }
+                | NodeMessage::SendFileChunk { .. }) => {
+                    dispatch_transfer_message(
                         session_id,
+                        enc,
                         remote_peer,
-                        manifest,
+                        msg,
                         &mut transfer_guard,
                         (&state.completed, &state.completed_handler),
                     )?;
-                    send_msg(enc, &NodeMessage::Ack)?;
-                }
-                NodeMessage::SendFileChunk {
-                    file_name,
-                    chunk_index,
-                    data,
-                } => {
-                    if Self::on_chunk(
-                        session_id,
-                        (remote_peer, &file_name, chunk_index, &data),
-                        &state.transfer_states,
-                        &state.transfer_owners,
-                        (&state.completed, &state.completed_handler),
-                    )? {
-                        transfer_guard.names.remove(&file_name);
-                    }
-                    send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::Ping { nonce } => send_msg(enc, &NodeMessage::Pong { nonce })?,
                 NodeMessage::TransferComplete { .. }
