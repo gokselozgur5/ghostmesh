@@ -129,7 +129,7 @@ fn classify_accept_error(err: &io::Error) -> AcceptErrorAction {
     }
 }
 
-fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+pub(super) fn lock_recover<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -190,7 +190,7 @@ impl Drop for PeerTransferGuard {
 }
 
 pub use transfer::{ActiveTransferMeta, CompletedFileMeta, CompletedHandler};
-use transfer::{CompletedFile, CompletedStore};
+use transfer::{store_completed_with_limits, CompletedFile, CompletedStore};
 
 #[derive(Clone)]
 struct SessionState {
@@ -207,29 +207,6 @@ struct SessionState {
 
 
 
-fn store_completed_with_limits(
-    completed: &Mutex<CompletedStore>,
-    name: String,
-    file: CompletedFile,
-    (max_files, max_bytes): (usize, usize),
-) {
-    if file.bytes.len() > max_bytes || max_files == 0 {
-        return;
-    }
-    let mut store = lock_recover(completed);
-    if store.files.remove(&name).is_some() {
-        store.order.retain(|existing| existing != &name);
-    }
-    let mut total_bytes: usize = store.files.values().map(|f| f.bytes.len()).sum();
-    while store.files.len() >= max_files || total_bytes > max_bytes - file.bytes.len() {
-        let Some(oldest) = store.order.pop_front() else {
-            break;
-        };
-        total_bytes -= store.files.remove(&oldest).map_or(0, |f| f.bytes.len());
-    }
-    store.order.push_back(name.clone());
-    store.files.insert(name, file);
-}
 
 fn finish_completed_file(
     completed: &Mutex<CompletedStore>,
