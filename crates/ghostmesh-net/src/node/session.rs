@@ -4,9 +4,9 @@ use super::sync::PeerDigests;
 use super::transfer::{CompletedHandler, CompletedStore};
 use super::{lock_recover, MeshNode, IO_TIMEOUT, MAX_CONCURRENT_PEERS};
 use ghostmesh_core::crdt::{LwwMap, OrSet};
-use ghostmesh_core::identity::PeerId;
+use ghostmesh_core::identity::{PeerId, PeerIdentity};
 use ghostmesh_core::transfer::TransferState;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -183,5 +183,34 @@ impl MeshNode {
         if let Some(h) = exited {
             let _ = h.join();
         }
+    }
+
+    fn spawn_peer_worker(
+        stream: TcpStream,
+        identity: Arc<PeerIdentity>,
+        state: SessionState,
+        trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
+        slot_guard: WorkerGuard,
+    ) -> io::Result<JoinHandle<()>> {
+        let name = format!("ghostmesh-peer-{}", slot_guard.id);
+        std::thread::Builder::new().name(name).spawn(move || {
+            let session_id = slot_guard.id;
+            let _guard = slot_guard;
+            if state.shutdown.load(Ordering::SeqCst) {
+                return;
+            }
+            let mut rng = rand_core::OsRng;
+            let allowed = lock_recover(&trusted_peers).clone();
+            if let Ok(mut enc) = crate::handshake::server_handshake_with_allowlist(
+                stream,
+                &identity,
+                &mut rng,
+                allowed.as_ref(),
+            ) {
+                if !state.shutdown.load(Ordering::SeqCst) {
+                    let _ = Self::handle_peer_session(session_id, &mut enc, state);
+                }
+            }
+        })
     }
 }
