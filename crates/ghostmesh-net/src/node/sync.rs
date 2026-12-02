@@ -1,6 +1,6 @@
 //! LWW-Map and OR-Set CRDT synchronization helpers.
 
-use super::{lock_recover, touch_lru_peer};
+use super::{lock_recover, touch_lru_peer, MAX_PEER_DIGEST_KEYS, MAX_PEER_DIGEST_PEERS};
 use ghostmesh_core::crdt::{HlcTimestamp, LwwMap};
 use ghostmesh_core::identity::PeerId;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -55,4 +55,25 @@ pub(super) fn record_peer_digest_with_limits(
             entry.insert(k.clone(), ts);
         }
     }
+}
+
+pub(super) fn record_peer_digest(
+    digests: &Mutex<PeerDigests>,
+    order: &Mutex<VecDeque<PeerId>>,
+    peer: PeerId,
+    incoming: &LwwDigest,
+) {
+    let limits = (MAX_PEER_DIGEST_PEERS, MAX_PEER_DIGEST_KEYS);
+    record_peer_digest_with_limits(digests, order, peer, incoming, limits);
+}
+
+pub(super) fn reset_peer_digest(
+    digests: &Mutex<PeerDigests>,
+    order: &Mutex<VecDeque<PeerId>>,
+    peer: PeerId,
+    fresh: &LwwDigest,
+) {
+    lock_recover(digests).remove(&peer);
+    lock_recover(order).retain(|p| *p != peer);
+    record_peer_digest(digests, order, peer, fresh);
 }

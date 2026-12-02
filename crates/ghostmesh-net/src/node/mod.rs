@@ -188,7 +188,9 @@ struct SessionState {
 
 
 pub use sync::LwwDigest;
-use sync::{lww_delta_against, lww_summary, record_peer_digest_with_limits, PeerDigests};
+#[cfg(test)]
+use sync::record_peer_digest_with_limits;
+use sync::{lww_delta_against, lww_summary, record_peer_digest, reset_peer_digest, PeerDigests};
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
     map: &'a mut HashMap<PeerId, V>,
@@ -224,27 +226,6 @@ fn record_peer_rtt(
     let mut map = lock_recover(rtts);
     let mut fifo = lock_recover(order);
     *touch_lru_peer(&mut map, &mut fifo, peer, max_peers) = rtt_ms;
-}
-
-fn reset_peer_digest(
-    digests: &Mutex<PeerDigests>,
-    order: &Mutex<VecDeque<PeerId>>,
-    peer: PeerId,
-    fresh: &LwwDigest,
-) {
-    lock_recover(digests).remove(&peer);
-    lock_recover(order).retain(|p| *p != peer);
-    record_peer_digest(digests, order, peer, fresh);
-}
-
-fn record_peer_digest(
-    digests: &Mutex<PeerDigests>,
-    order: &Mutex<VecDeque<PeerId>>,
-    peer: PeerId,
-    incoming: &LwwDigest,
-) {
-    let limits = (MAX_PEER_DIGEST_PEERS, MAX_PEER_DIGEST_KEYS);
-    record_peer_digest_with_limits(digests, order, peer, incoming, limits);
 }
 
 struct ByteCounter(usize);
