@@ -1,8 +1,8 @@
 //! Chunked file transfer tracking and completed file storage.
 
 use super::{
-    expect_ack, lock_recover, send_msg, MeshNode, NodeError, NodeMessage, MAX_COMPLETED_BYTES,
-    MAX_COMPLETED_FILES,
+    expect_ack, lock_recover, send_msg, MeshNode, NodeError, NodeMessage, MAX_ACTIVE_TRANSFERS,
+    MAX_COMPLETED_BYTES, MAX_COMPLETED_FILES, MAX_TRANSFER_BYTES,
 };
 use ghostmesh_core::identity::PeerId;
 use ghostmesh_core::transfer::{ChunkManifest, TransferState};
@@ -116,6 +116,44 @@ pub(super) fn finish_completed_file(
     let file = CompletedFile::from_manifest(bytes, manifest);
     let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
     store_completed_with_limits(completed, name, file, limits);
+    Ok(())
+}
+
+pub(super) fn handle_send_file_manifest(
+    session_id: u64,
+    remote_peer: PeerId,
+    manifest: ChunkManifest,
+    transfer_guard: &mut PeerTransferGuard,
+    completion: (&Mutex<CompletedStore>, &Mutex<Option<CompletedHandler>>),
+) -> Result<(), NodeError> {
+    manifest.validate(MAX_TRANSFER_BYTES)?;
+    let name = manifest.file_name.clone();
+    let key = (remote_peer, name.clone());
+    if manifest.total_size == 0 {
+        {
+            let mut states = lock_recover(&transfer_guard.states);
+            let mut owners = lock_recover(&transfer_guard.owners);
+            if states.contains_key(&key) && owners.get(&key).copied() != Some(session_id) {
+                return Err(NodeError::Protocol("transfer already in progress".into()));
+            }
+            states.remove(&key);
+            owners.remove(&key);
+            transfer_guard.names.remove(&name);
+        }
+        return finish_completed_file(completion.0, completion.1, name, Vec::new(), &manifest);
+    }
+    let new_state = TransferState::new(manifest)?;
+    let mut states = lock_recover(&transfer_guard.states);
+    let mut owners = lock_recover(&transfer_guard.owners);
+    if states.contains_key(&key) && owners.get(&key).copied() != Some(session_id) {
+        return Err(NodeError::Protocol("transfer already in progress".into()));
+    }
+    if states.len() >= MAX_ACTIVE_TRANSFERS && !states.contains_key(&key) {
+        return Err(NodeError::TransferCapacityReached);
+    }
+    states.insert(key.clone(), new_state);
+    owners.insert(key, session_id);
+    transfer_guard.names.insert(name);
     Ok(())
 }
 
