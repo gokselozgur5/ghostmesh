@@ -98,7 +98,7 @@ pub enum NodeMessage {
 
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
-use session::{classify_accept_error, AcceptErrorAction, WorkerEntry, WorkerGuard};
+use session::{classify_accept_error, AcceptErrorAction, SessionState, WorkerEntry, WorkerGuard};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -129,23 +129,6 @@ pub use transfer::{ActiveTransferMeta, CompletedFileMeta, CompletedHandler};
 #[cfg(test)]
 use transfer::{finish_completed_file, store_completed_with_limits, CompletedFile};
 use transfer::{handle_send_file_manifest, CompletedStore, PeerTransferGuard};
-
-#[derive(Clone)]
-struct SessionState {
-    lww_map: Arc<Mutex<LwwMap<String, String>>>,
-    pub(super) or_set: Arc<Mutex<OrSet<String>>>,
-    transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
-    transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
-    completed: Arc<Mutex<CompletedStore>>,
-    completed_handler: Arc<Mutex<Option<CompletedHandler>>>,
-    peer_digests: Arc<Mutex<PeerDigests>>,
-    peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
-    shutdown: Arc<AtomicBool>,
-}
-
-
-
-
 
 pub use sync::LwwDigest;
 #[cfg(test)]
@@ -266,18 +249,18 @@ pub struct MeshNode {
     pub(super) or_set: Arc<Mutex<OrSet<String>>>,
     pub(super) peer_lww_digests: Arc<Mutex<PeerDigests>>,
     pub(super) peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
-    transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
-    transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
-    completed: Arc<Mutex<CompletedStore>>,
-    completed_handler: Arc<Mutex<Option<CompletedHandler>>>,
-    peer_rtts: Arc<Mutex<HashMap<PeerId, u64>>>,
-    peer_rtt_order: Arc<Mutex<VecDeque<PeerId>>>,
-    trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
-    active_peers: Arc<AtomicUsize>,
-    shutdown: Arc<AtomicBool>,
+    pub(super) transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
+    pub(super) transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
+    pub(super) completed: Arc<Mutex<CompletedStore>>,
+    pub(super) completed_handler: Arc<Mutex<Option<CompletedHandler>>>,
+    pub(super) peer_rtts: Arc<Mutex<HashMap<PeerId, u64>>>,
+    pub(super) peer_rtt_order: Arc<Mutex<VecDeque<PeerId>>>,
+    pub(super) trusted_peers: Arc<Mutex<Option<HashSet<PeerId>>>>,
+    pub(super) active_peers: Arc<AtomicUsize>,
+    pub(super) shutdown: Arc<AtomicBool>,
     shutdown_state: Mutex<ShutdownPhase>,
     shutdown_cv: Condvar,
-    workers: Arc<Mutex<HashMap<u64, WorkerEntry>>>,
+    pub(super) workers: Arc<Mutex<HashMap<u64, WorkerEntry>>>,
     listener_handle: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -517,20 +500,6 @@ impl MeshNode {
 
     pub fn peer_digest_snapshot(&self, peer: PeerId) -> Option<LwwDigest> {
         lock_recover(&self.peer_lww_digests).get(&peer).cloned()
-    }
-
-    fn session_state(&self) -> SessionState {
-        SessionState {
-            lww_map: Arc::clone(&self.lww_map),
-            or_set: Arc::clone(&self.or_set),
-            transfer_states: Arc::clone(&self.transfer_states),
-            transfer_owners: Arc::clone(&self.transfer_owners),
-            completed: Arc::clone(&self.completed),
-            completed_handler: Arc::clone(&self.completed_handler),
-            peer_digests: Arc::clone(&self.peer_lww_digests),
-            peer_digest_order: Arc::clone(&self.peer_digest_order),
-            shutdown: Arc::clone(&self.shutdown),
-        }
     }
 
     fn start_accept_loop(&self, listener: TcpListener) -> JoinHandle<()> {
