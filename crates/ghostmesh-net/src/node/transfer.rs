@@ -4,6 +4,7 @@ use super::{
     expect_ack, lock_recover, send_msg, MeshNode, NodeError, NodeMessage, MAX_ACTIVE_TRANSFERS,
     MAX_COMPLETED_BYTES, MAX_COMPLETED_FILES, MAX_TRANSFER_BYTES,
 };
+use crate::handshake::EncryptedStream;
 use ghostmesh_core::identity::PeerId;
 use ghostmesh_core::transfer::{ChunkManifest, TransferState};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -155,6 +156,47 @@ pub(super) fn handle_send_file_manifest(
     owners.insert(key, session_id);
     transfer_guard.names.insert(name);
     Ok(())
+}
+
+pub(super) fn dispatch_transfer_message(
+    session_id: u64,
+    enc: &mut EncryptedStream,
+    remote_peer: PeerId,
+    msg: NodeMessage,
+    transfer_guard: &mut PeerTransferGuard,
+    completion: (
+        &Arc<Mutex<CompletedStore>>,
+        &Arc<Mutex<Option<CompletedHandler>>>,
+    ),
+) -> Result<(), NodeError> {
+    match msg {
+        NodeMessage::SendFileManifest { manifest } => {
+            handle_send_file_manifest(
+                session_id,
+                remote_peer,
+                manifest,
+                transfer_guard,
+                (completion.0, completion.1),
+            )?;
+        }
+        NodeMessage::SendFileChunk {
+            file_name,
+            chunk_index,
+            data,
+        } => {
+            if MeshNode::on_chunk(
+                session_id,
+                (remote_peer, &file_name, chunk_index, &data),
+                &transfer_guard.states,
+                &transfer_guard.owners,
+                completion,
+            )? {
+                transfer_guard.names.remove(&file_name);
+            }
+        }
+        _ => {}
+    }
+    send_msg(enc, &NodeMessage::Ack)
 }
 
 impl MeshNode {
