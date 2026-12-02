@@ -190,6 +190,7 @@ impl Drop for PeerTransferGuard {
 }
 
 pub use transfer::{ActiveTransferMeta, CompletedFileMeta, CompletedHandler};
+use transfer::{CompletedFile, CompletedStore};
 
 #[derive(Clone)]
 struct SessionState {
@@ -205,27 +206,6 @@ struct SessionState {
 }
 
 
-struct CompletedFile {
-    bytes: Vec<u8>,
-    chunk_count: u32,
-    root_hash: [u8; 32],
-}
-
-impl CompletedFile {
-    fn from_manifest(bytes: Vec<u8>, manifest: &ChunkManifest) -> Self {
-        Self {
-            bytes,
-            chunk_count: u32::try_from(manifest.chunks.len()).unwrap_or(u32::MAX),
-            root_hash: manifest.root_hash,
-        }
-    }
-}
-
-#[derive(Default)]
-struct CompletedStore {
-    files: HashMap<String, CompletedFile>,
-    order: VecDeque<String>,
-}
 
 fn store_completed_with_limits(
     completed: &Mutex<CompletedStore>,
