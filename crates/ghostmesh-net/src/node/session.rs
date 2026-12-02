@@ -2,7 +2,10 @@
 
 use super::sync::PeerDigests;
 use super::transfer::{CompletedHandler, CompletedStore};
-use super::{lock_recover, MeshNode, NodeError, IO_TIMEOUT, MAX_CONCURRENT_PEERS};
+use super::{
+    lock_recover, recv_msg, send_msg, touch_lru_peer, MeshNode, NodeError, NodeMessage, IO_TIMEOUT,
+    MAX_CONCURRENT_PEERS, MAX_PEER_RTTS,
+};
 use crate::handshake::{EncryptedStream, HandshakeError};
 use ghostmesh_core::crdt::{LwwMap, OrSet};
 use ghostmesh_core::identity::{PeerId, PeerIdentity};
@@ -13,7 +16,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub(super) type WorkerEntry = (Option<TcpStream>, JoinHandle<()>);
 
@@ -66,6 +69,18 @@ pub(super) struct SessionState {
     pub(super) peer_digests: Arc<Mutex<PeerDigests>>,
     pub(super) peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
     pub(super) shutdown: Arc<AtomicBool>,
+}
+
+pub(super) fn record_peer_rtt(
+    rtts: &Mutex<HashMap<PeerId, u64>>,
+    order: &Mutex<VecDeque<PeerId>>,
+    peer: PeerId,
+    rtt_ms: u64,
+    max_peers: usize,
+) {
+    let mut map = lock_recover(rtts);
+    let mut fifo = lock_recover(order);
+    *touch_lru_peer(&mut map, &mut fifo, peer, max_peers) = rtt_ms;
 }
 
 impl MeshNode {
@@ -238,5 +253,31 @@ impl MeshNode {
             allowed.as_ref(),
         )
         .map_err(Self::map_handshake_err)
+    }
+
+    /// Probes `peer_addr` with an encrypted Ping/Pong, validates the nonce, and records RTT in ms.
+    pub fn ping_peer(&self, peer_addr: SocketAddr) -> Result<u64, NodeError> {
+        let mut enc = self.connect_peer(peer_addr)?;
+        let remote_peer = enc.remote_peer();
+        let nonce = rand_core::RngCore::next_u64(&mut rand_core::OsRng);
+        let started = Instant::now();
+        send_msg(&mut enc, &NodeMessage::Ping { nonce })?;
+        let resp = recv_msg(&mut enc)?;
+        let rtt_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match resp {
+            NodeMessage::Pong { nonce: reply } if reply == nonce => {}
+            NodeMessage::Pong { .. } => {
+                return Err(NodeError::Protocol("pong nonce mismatch".into()));
+            }
+            _ => return Err(NodeError::Protocol("expected Pong".into())),
+        }
+        record_peer_rtt(
+            &self.peer_rtts,
+            &self.peer_rtt_order,
+            remote_peer,
+            rtt_ms,
+            MAX_PEER_RTTS,
+        );
+        Ok(rtt_ms)
     }
 }
