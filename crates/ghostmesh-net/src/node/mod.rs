@@ -189,11 +189,11 @@ struct SessionState {
 
 pub use sync::LwwDigest;
 #[cfg(test)]
-use sync::{record_peer_digest_with_limits, split_lww_digest_batches};
+use sync::{record_peer_digest_with_limits, split_lww_digest_batches, split_lww_map_batches};
 use sync::{
-    lww_delta_against, lww_summary, merge_lww_bounded, merge_lww_guard, merge_or_set_bounded,
-    or_set_entries, record_peer_digest, send_lww_digest_batches, send_or_set_payload,
-    split_lww_map_batches, PeerDigests,
+    handle_sync_lww_request, lww_summary, merge_lww_bounded, merge_lww_guard,
+    merge_or_set_bounded, or_set_entries, record_peer_digest, send_lww_digest_batches,
+    send_or_set_payload, PeerDigests,
 };
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
@@ -758,44 +758,17 @@ impl MeshNode {
             }
             match msg {
                 NodeMessage::SyncLwwRequest { known, has_more } => {
-                    if known.is_empty() && has_more {
-                        return Err(NodeError::Protocol("empty SyncLwwRequest batch".into()));
-                    }
-                    let (mut acc, mut bytes) = pending_lww_known.take().unwrap_or_default();
-                    bytes += json_byte_len(&known)?;
-                    if bytes > MAX_CRDT_SYNC_BYTES {
-                        return Err(NodeError::Protocol("oversized LWW digest payload".into()));
-                    }
-                    {
-                        let map = lock_recover(&lww_map);
-                        for (k, ts) in known {
-                            if map.get_entry(&k).is_some() {
-                                acc.entry(k).and_modify(|c| *c = (*c).max(ts)).or_insert(ts);
-                            }
-                        }
-                    }
-                    if has_more {
-                        pending_lww_known = Some((acc, bytes));
-                        send_msg(enc, &NodeMessage::Ack)?;
-                        continue;
-                    }
-                    record_peer_digest(&peer_digests, &peer_digest_order, remote_peer, &acc);
-                    let delta = lww_delta_against(&lock_recover(&lww_map), &acc);
-                    let batches = split_lww_map_batches(&delta, MAX_SYNC_BATCH_BYTES)?;
-                    let total = batches.len();
-                    for (idx, batch) in batches.into_iter().enumerate() {
-                        if shutdown.load(Ordering::SeqCst) {
-                            return Ok(());
-                        }
-                        let has_more = idx + 1 < total;
-                        let resp = NodeMessage::SyncLwwResponse {
-                            delta: batch,
-                            has_more,
-                        };
-                        send_msg(enc, &resp)?;
-                        if has_more {
-                            expect_ack(enc)?;
-                        }
+                    if handle_sync_lww_request(
+                        enc,
+                        remote_peer,
+                        known,
+                        has_more,
+                        &mut pending_lww_known,
+                        &lww_map,
+                        (&peer_digests, &peer_digest_order),
+                        &shutdown,
+                    )? {
+                        return Ok(());
                     }
                 }
                 NodeMessage::SyncLwwResponse { delta, has_more } => {
