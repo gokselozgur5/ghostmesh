@@ -391,22 +391,22 @@ fn validate_wire_message(msg: &NodeMessage) -> Result<(), NodeError> {
     }
 }
 
-fn decode_msg(bytes: &[u8]) -> Result<NodeMessage, NodeError> {
+pub(super) fn decode_msg(bytes: &[u8]) -> Result<NodeMessage, NodeError> {
     let msg: NodeMessage = serde_json::from_slice(bytes)?;
     validate_wire_message(&msg)?;
     Ok(msg)
 }
 
-fn send_msg(enc: &mut EncryptedStream, msg: &NodeMessage) -> Result<(), NodeError> {
+pub(super) fn send_msg(enc: &mut EncryptedStream, msg: &NodeMessage) -> Result<(), NodeError> {
     enc.send_encrypted(&serde_json::to_vec(msg)?)?;
     Ok(())
 }
 
-fn recv_msg(enc: &mut EncryptedStream) -> Result<NodeMessage, NodeError> {
+pub(super) fn recv_msg(enc: &mut EncryptedStream) -> Result<NodeMessage, NodeError> {
     decode_msg(&enc.recv_encrypted()?)
 }
 
-fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
+pub(super) fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
     match recv_msg(enc)? {
         NodeMessage::Ack => Ok(()),
         _ => Err(NodeError::Protocol("expected Ack".into())),
@@ -1282,7 +1282,7 @@ impl MeshNode {
         }
     }
 
-    fn connect_peer(&self, peer_addr: SocketAddr) -> Result<EncryptedStream, NodeError> {
+    pub(super) fn connect_peer(&self, peer_addr: SocketAddr) -> Result<EncryptedStream, NodeError> {
         let stream = TcpStream::connect_timeout(&peer_addr, IO_TIMEOUT)?;
         stream.set_read_timeout(Some(IO_TIMEOUT))?;
         stream.set_write_timeout(Some(IO_TIMEOUT))?;
@@ -1372,38 +1372,6 @@ impl MeshNode {
             local
         };
         send_or_set_payload(&mut enc, &my_state, true, None)
-    }
-
-    pub fn send_file_to(
-        &self,
-        peer_addr: SocketAddr,
-        file_name: &str,
-        bytes: &[u8],
-    ) -> Result<(), NodeError> {
-        let manifest = ChunkManifest::build(file_name.to_string(), bytes, 64 * 1024)?;
-        let mut enc = self.connect_peer(peer_addr)?;
-
-        send_msg(
-            &mut enc,
-            &NodeMessage::SendFileManifest {
-                manifest: manifest.clone(),
-            },
-        )?;
-        expect_ack(&mut enc)?;
-
-        for chunk_info in &manifest.chunks {
-            let start = chunk_info.offset as usize;
-            let end = start + chunk_info.length;
-            let chunk_data = bytes[start..end].to_vec();
-            let chunk_msg = NodeMessage::SendFileChunk {
-                file_name: file_name.to_string(),
-                chunk_index: chunk_info.index,
-                data: chunk_data,
-            };
-            send_msg(&mut enc, &chunk_msg)?;
-            expect_ack(&mut enc)?;
-        }
-        Ok(())
     }
 
     /// Probes `peer_addr` with an encrypted Ping/Pong, validates the nonce, and records RTT in ms.

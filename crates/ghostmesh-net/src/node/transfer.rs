@@ -1,9 +1,13 @@
 //! Chunked file transfer tracking and completed file storage.
 
-use super::{lock_recover, NodeError, MAX_COMPLETED_BYTES, MAX_COMPLETED_FILES};
+use super::{
+    expect_ack, lock_recover, send_msg, MeshNode, NodeError, NodeMessage, MAX_COMPLETED_BYTES,
+    MAX_COMPLETED_FILES,
+};
 use ghostmesh_core::identity::PeerId;
 use ghostmesh_core::transfer::{ChunkManifest, TransferState};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
 /// Callback invoked synchronously before acknowledging a completed file transfer.
@@ -113,4 +117,38 @@ pub(super) fn finish_completed_file(
     let limits = (MAX_COMPLETED_FILES, MAX_COMPLETED_BYTES);
     store_completed_with_limits(completed, name, file, limits);
     Ok(())
+}
+
+impl MeshNode {
+    pub fn send_file_to(
+        &self,
+        peer_addr: SocketAddr,
+        file_name: &str,
+        bytes: &[u8],
+    ) -> Result<(), NodeError> {
+        let manifest = ChunkManifest::build(file_name.to_string(), bytes, 64 * 1024)?;
+        let mut enc = self.connect_peer(peer_addr)?;
+
+        send_msg(
+            &mut enc,
+            &NodeMessage::SendFileManifest {
+                manifest: manifest.clone(),
+            },
+        )?;
+        expect_ack(&mut enc)?;
+
+        for chunk_info in &manifest.chunks {
+            let start = chunk_info.offset as usize;
+            let end = start + chunk_info.length;
+            let chunk_data = bytes[start..end].to_vec();
+            let chunk_msg = NodeMessage::SendFileChunk {
+                file_name: file_name.to_string(),
+                chunk_index: chunk_info.index,
+                data: chunk_data,
+            };
+            send_msg(&mut enc, &chunk_msg)?;
+            expect_ack(&mut enc)?;
+        }
+        Ok(())
+    }
 }
