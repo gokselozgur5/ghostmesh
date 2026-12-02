@@ -98,7 +98,7 @@ pub enum NodeMessage {
 
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -188,9 +188,9 @@ struct SessionState {
 
 
 pub use sync::LwwDigest;
-use sync::{lww_delta_against, lww_summary, PeerDigests};
+use sync::{lww_delta_against, lww_summary, record_peer_digest_with_limits, PeerDigests};
 
-fn touch_lru_peer<'a, V: Default>(
+pub(super) fn touch_lru_peer<'a, V: Default>(
     map: &'a mut HashMap<PeerId, V>,
     order: &mut VecDeque<PeerId>,
     peer: PeerId,
@@ -235,31 +235,6 @@ fn reset_peer_digest(
     lock_recover(digests).remove(&peer);
     lock_recover(order).retain(|p| *p != peer);
     record_peer_digest(digests, order, peer, fresh);
-}
-
-fn record_peer_digest_with_limits(
-    digests: &Mutex<PeerDigests>,
-    order: &Mutex<VecDeque<PeerId>>,
-    peer: PeerId,
-    incoming: &LwwDigest,
-    (max_peers, max_keys): (usize, usize),
-) {
-    if incoming.is_empty() || max_peers == 0 || max_keys == 0 {
-        return;
-    }
-    let mut map = lock_recover(digests);
-    let mut fifo = lock_recover(order);
-    let entry = touch_lru_peer(&mut map, &mut fifo, peer, max_peers);
-    for (k, &ts) in incoming {
-        if let Some(cur) = entry.get_mut(k) {
-            *cur = (*cur).max(ts);
-        } else {
-            while entry.len() >= max_keys {
-                entry.pop_first();
-            }
-            entry.insert(k.clone(), ts);
-        }
-    }
 }
 
 fn record_peer_digest(
