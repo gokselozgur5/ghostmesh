@@ -1,10 +1,15 @@
 //! LWW-Map and OR-Set CRDT synchronization helpers.
 
-use super::{json_byte_len, lock_recover, touch_lru_peer, NodeError, MAX_PEER_DIGEST_KEYS, MAX_PEER_DIGEST_PEERS};
+use super::{
+    expect_ack, json_byte_len, lock_recover, send_msg, touch_lru_peer, NodeError, NodeMessage,
+    MAX_PEER_DIGEST_KEYS, MAX_PEER_DIGEST_PEERS, MAX_SYNC_BATCH_BYTES,
+};
+use crate::handshake::EncryptedStream;
 use ghostmesh_core::crdt::{HlcTimestamp, LwwMap};
 use ghostmesh_core::identity::PeerId;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 pub type LwwDigest = BTreeMap<String, HlcTimestamp>;
@@ -135,4 +140,25 @@ pub(super) fn split_lww_map_batches(
             None => b.delete(k, e.timestamp),
         },
     )
+}
+
+pub(super) fn send_lww_digest_batches(
+    enc: &mut EncryptedStream,
+    digest: &LwwDigest,
+    shutdown: Option<&AtomicBool>,
+    build: impl Fn(LwwDigest, bool) -> NodeMessage,
+) -> Result<(), NodeError> {
+    let batches = split_lww_digest_batches(digest, MAX_SYNC_BATCH_BYTES)?;
+    let total = batches.len();
+    for (idx, batch) in batches.into_iter().enumerate() {
+        if shutdown.is_some_and(|s| s.load(Ordering::SeqCst)) {
+            return Ok(());
+        }
+        let has_more = idx + 1 < total;
+        send_msg(enc, &build(batch, has_more))?;
+        if has_more {
+            expect_ack(enc)?;
+        }
+    }
+    Ok(())
 }
