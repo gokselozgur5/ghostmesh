@@ -254,3 +254,14 @@ pub(super) fn recv_or_set_payload(enc: &mut EncryptedStream) -> Result<OrSet<Str
     }
     Ok(serde_json::from_slice(&buf)?)
 }
+
+pub(super) fn or_set_entries(set: &OrSet<String>) -> usize {
+    set.record_count().saturating_add(set.tombstone_count())
+}
+
+pub(super) fn validate_or_set(set: &OrSet<String>, max_entries: usize) -> Result<(), NodeError> {
+    if or_set_entries(set) > max_entries {
+        return Err(NodeError::Protocol("oversized OrSet state".into()));
+    }
+    Ok(())
+}
