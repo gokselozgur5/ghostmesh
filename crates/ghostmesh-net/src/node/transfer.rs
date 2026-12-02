@@ -2,8 +2,8 @@
 
 use super::{lock_recover, NodeError, MAX_COMPLETED_BYTES, MAX_COMPLETED_FILES};
 use ghostmesh_core::identity::PeerId;
-use ghostmesh_core::transfer::ChunkManifest;
-use std::collections::{HashMap, VecDeque};
+use ghostmesh_core::transfer::{ChunkManifest, TransferState};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
 /// Callback invoked synchronously before acknowledging a completed file transfer.
@@ -25,6 +25,31 @@ pub struct ActiveTransferMeta {
     pub completed_chunks: usize,
     pub total_bytes: u64,
     pub root_hash: [u8; 32],
+}
+
+pub(super) struct PeerTransferGuard {
+    pub(super) session_id: u64,
+    pub(super) peer: PeerId,
+    pub(super) names: HashSet<String>,
+    pub(super) states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
+    pub(super) owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
+}
+
+impl Drop for PeerTransferGuard {
+    fn drop(&mut self) {
+        if self.names.is_empty() {
+            return;
+        }
+        let mut states = lock_recover(&self.states);
+        let mut owners = lock_recover(&self.owners);
+        for name in self.names.drain() {
+            let key = (self.peer, name);
+            if owners.get(&key).copied() == Some(self.session_id) {
+                owners.remove(&key);
+                states.remove(&key);
+            }
+        }
+    }
 }
 
 pub(super) struct CompletedFile {
