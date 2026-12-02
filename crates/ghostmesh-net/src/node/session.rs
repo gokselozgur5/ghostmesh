@@ -1,10 +1,12 @@
 //! Peer accept loop, worker spawning, and encrypted session handling.
 
 use super::sync::{dispatch_sync_message, LwwDigest, PeerDigests};
-use super::transfer::{dispatch_transfer_message, CompletedHandler, CompletedStore, PeerTransferGuard};
+use super::transfer::{
+    dispatch_transfer_message, CompletedHandler, CompletedStore, PeerTransferGuard,
+};
 use super::{
-    decode_msg, lock_recover, recv_msg, send_msg, touch_lru_peer, MeshNode, NodeError,
-    NodeMessage, IO_TIMEOUT, MAX_CONCURRENT_PEERS, MAX_PEER_RTTS,
+    decode_msg, lock_recover, recv_msg, send_msg, touch_lru_peer, MeshNode, NodeError, NodeMessage,
+    IO_TIMEOUT, MAX_CONCURRENT_PEERS, MAX_PEER_RTTS,
 };
 use crate::handshake::{EncryptedStream, HandshakeError};
 use ghostmesh_core::crdt::{LwwMap, OrSet};
@@ -294,8 +296,8 @@ impl MeshNode {
                         return Ok(());
                     }
                 }
-                msg @ (NodeMessage::SendFileManifest { .. }
-                | NodeMessage::SendFileChunk { .. }) => {
+                msg
+                @ (NodeMessage::SendFileManifest { .. } | NodeMessage::SendFileChunk { .. }) => {
                     dispatch_transfer_message(
                         session_id,
                         enc,
