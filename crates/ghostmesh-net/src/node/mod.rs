@@ -100,7 +100,7 @@ use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
 #[cfg(test)]
 use session::record_peer_rtt;
-use session::{SessionState, WorkerEntry};
+use session::{SessionPending, SessionState, WorkerEntry};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Shutdown, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -516,10 +516,7 @@ impl MeshNode {
             states: Arc::clone(&transfer_states),
             owners: Arc::clone(&transfer_owners),
         };
-        let mut pending_lww_known: Option<(LwwDigest, usize)> = None;
-        let mut pending_lww_delta: Option<LwwMap<String, String>> = None;
-        let mut lww_resp_bytes = 0usize;
-        let mut pending_or_set: Option<Vec<u8>> = None;
+        let mut pending = SessionPending::default();
         while !shutdown.load(Ordering::SeqCst) {
             let Ok(plaintext) = enc.recv_encrypted() else {
                 break;
@@ -528,21 +525,7 @@ impl MeshNode {
                 break;
             }
             let msg = decode_msg(&plaintext)?;
-            if pending_lww_known.is_some() && !matches!(msg, NodeMessage::SyncLwwRequest { .. }) {
-                return Err(NodeError::Protocol(
-                    "expected SyncLwwRequest continuation".into(),
-                ));
-            }
-            if pending_lww_delta.is_some() && !matches!(msg, NodeMessage::SyncLwwResponse { .. }) {
-                return Err(NodeError::Protocol(
-                    "expected SyncLwwResponse continuation".into(),
-                ));
-            }
-            if pending_or_set.is_some() && !matches!(msg, NodeMessage::SyncOrSetChunk { .. }) {
-                return Err(NodeError::Protocol(
-                    "expected SyncOrSetChunk continuation".into(),
-                ));
-            }
+            pending.validate_continuation(&msg)?;
             match msg {
                 NodeMessage::SyncLwwRequest { known, has_more } => {
                     if handle_sync_lww_request(
@@ -550,7 +533,7 @@ impl MeshNode {
                         remote_peer,
                         known,
                         has_more,
-                        &mut pending_lww_known,
+                        &mut pending.lww_known,
                         &lww_map,
                         (&peer_digests, &peer_digest_order),
                         &shutdown,
@@ -563,8 +546,8 @@ impl MeshNode {
                         remote_peer,
                         delta,
                         has_more,
-                        &mut pending_lww_delta,
-                        &mut lww_resp_bytes,
+                        &mut pending.lww_delta,
+                        &mut pending.lww_resp_bytes,
                         &lww_map,
                         (&peer_digests, &peer_digest_order),
                     )?;
@@ -590,7 +573,7 @@ impl MeshNode {
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SyncOrSetChunk { data, has_more } => {
-                    handle_sync_or_set_chunk(&data, has_more, &mut pending_or_set, &or_set)?;
+                    handle_sync_or_set_chunk(&data, has_more, &mut pending.or_set, &or_set)?;
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SendFileManifest { manifest } => {
