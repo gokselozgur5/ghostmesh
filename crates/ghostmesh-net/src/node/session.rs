@@ -1,6 +1,6 @@
 //! Peer accept loop, worker spawning, and encrypted session handling.
 
-use super::sync::PeerDigests;
+use super::sync::{LwwDigest, PeerDigests};
 use super::transfer::{CompletedHandler, CompletedStore};
 use super::{
     lock_recover, recv_msg, send_msg, touch_lru_peer, MeshNode, NodeError, NodeMessage, IO_TIMEOUT,
@@ -69,6 +69,35 @@ pub(super) struct SessionState {
     pub(super) peer_digests: Arc<Mutex<PeerDigests>>,
     pub(super) peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
     pub(super) shutdown: Arc<AtomicBool>,
+}
+
+#[derive(Default)]
+pub(super) struct SessionPending {
+    pub(super) lww_known: Option<(LwwDigest, usize)>,
+    pub(super) lww_delta: Option<LwwMap<String, String>>,
+    pub(super) lww_resp_bytes: usize,
+    pub(super) or_set: Option<Vec<u8>>,
+}
+
+impl SessionPending {
+    pub(super) fn validate_continuation(&self, msg: &NodeMessage) -> Result<(), NodeError> {
+        if self.lww_known.is_some() && !matches!(msg, NodeMessage::SyncLwwRequest { .. }) {
+            return Err(NodeError::Protocol(
+                "expected SyncLwwRequest continuation".into(),
+            ));
+        }
+        if self.lww_delta.is_some() && !matches!(msg, NodeMessage::SyncLwwResponse { .. }) {
+            return Err(NodeError::Protocol(
+                "expected SyncLwwResponse continuation".into(),
+            ));
+        }
+        if self.or_set.is_some() && !matches!(msg, NodeMessage::SyncOrSetChunk { .. }) {
+            return Err(NodeError::Protocol(
+                "expected SyncOrSetChunk continuation".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 pub(super) fn record_peer_rtt(
