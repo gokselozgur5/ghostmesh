@@ -1,7 +1,12 @@
 //! Peer accept loop, worker spawning, and encrypted session handling.
 
-use super::lock_recover;
-use std::collections::HashMap;
+use super::sync::PeerDigests;
+use super::transfer::{CompletedHandler, CompletedStore};
+use super::{lock_recover, MeshNode};
+use ghostmesh_core::crdt::{LwwMap, OrSet};
+use ghostmesh_core::identity::PeerId;
+use ghostmesh_core::transfer::TransferState;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -45,5 +50,34 @@ impl Drop for WorkerGuard {
         self.slots.fetch_sub(1, Ordering::SeqCst);
         self.done.store(true, Ordering::SeqCst);
         lock_recover(&self.workers).remove(&self.id);
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct SessionState {
+    pub(super) lww_map: Arc<Mutex<LwwMap<String, String>>>,
+    pub(super) or_set: Arc<Mutex<OrSet<String>>>,
+    pub(super) transfer_states: Arc<Mutex<HashMap<(PeerId, String), TransferState>>>,
+    pub(super) transfer_owners: Arc<Mutex<HashMap<(PeerId, String), u64>>>,
+    pub(super) completed: Arc<Mutex<CompletedStore>>,
+    pub(super) completed_handler: Arc<Mutex<Option<CompletedHandler>>>,
+    pub(super) peer_digests: Arc<Mutex<PeerDigests>>,
+    pub(super) peer_digest_order: Arc<Mutex<VecDeque<PeerId>>>,
+    pub(super) shutdown: Arc<AtomicBool>,
+}
+
+impl MeshNode {
+    pub(super) fn session_state(&self) -> SessionState {
+        SessionState {
+            lww_map: Arc::clone(&self.lww_map),
+            or_set: Arc::clone(&self.or_set),
+            transfer_states: Arc::clone(&self.transfer_states),
+            transfer_owners: Arc::clone(&self.transfer_owners),
+            completed: Arc::clone(&self.completed),
+            completed_handler: Arc::clone(&self.completed_handler),
+            peer_digests: Arc::clone(&self.peer_lww_digests),
+            peer_digest_order: Arc::clone(&self.peer_digest_order),
+            shutdown: Arc::clone(&self.shutdown),
+        }
     }
 }
