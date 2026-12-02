@@ -1,10 +1,10 @@
 //! Peer accept loop, worker spawning, and encrypted session handling.
 
-use super::sync::{LwwDigest, PeerDigests};
-use super::transfer::{CompletedHandler, CompletedStore};
+use super::sync::{dispatch_sync_message, LwwDigest, PeerDigests};
+use super::transfer::{dispatch_transfer_message, CompletedHandler, CompletedStore, PeerTransferGuard};
 use super::{
-    lock_recover, recv_msg, send_msg, touch_lru_peer, MeshNode, NodeError, NodeMessage, IO_TIMEOUT,
-    MAX_CONCURRENT_PEERS, MAX_PEER_RTTS,
+    decode_msg, lock_recover, recv_msg, send_msg, touch_lru_peer, MeshNode, NodeError,
+    NodeMessage, IO_TIMEOUT, MAX_CONCURRENT_PEERS, MAX_PEER_RTTS,
 };
 use crate::handshake::{EncryptedStream, HandshakeError};
 use ghostmesh_core::crdt::{LwwMap, OrSet};
@@ -257,6 +257,61 @@ impl MeshNode {
                 }
             }
         })
+    }
+
+    fn handle_peer_session(
+        session_id: u64,
+        enc: &mut EncryptedStream,
+        state: SessionState,
+    ) -> Result<(), NodeError> {
+        let remote_peer = enc.remote_peer();
+        let mut transfer_guard = PeerTransferGuard {
+            session_id,
+            peer: remote_peer,
+            names: HashSet::new(),
+            states: Arc::clone(&state.transfer_states),
+            owners: Arc::clone(&state.transfer_owners),
+        };
+        let mut pending = SessionPending::default();
+        while !state.shutdown.load(Ordering::SeqCst) {
+            let Ok(plaintext) = enc.recv_encrypted() else {
+                break;
+            };
+            if state.shutdown.load(Ordering::SeqCst) {
+                break;
+            }
+            let msg = decode_msg(&plaintext)?;
+            pending.validate_continuation(&msg)?;
+            match msg {
+                msg @ (NodeMessage::SyncLwwRequest { .. }
+                | NodeMessage::SyncLwwResponse { .. }
+                | NodeMessage::SyncLwwDigestRequest
+                | NodeMessage::SyncLwwDigestResponse { .. }
+                | NodeMessage::SyncOrSetRequest
+                | NodeMessage::SyncOrSetResponse { .. }
+                | NodeMessage::SyncOrSetChunk { .. }) => {
+                    if dispatch_sync_message(enc, remote_peer, msg, &mut pending, &state)? {
+                        return Ok(());
+                    }
+                }
+                msg @ (NodeMessage::SendFileManifest { .. }
+                | NodeMessage::SendFileChunk { .. }) => {
+                    dispatch_transfer_message(
+                        session_id,
+                        enc,
+                        remote_peer,
+                        msg,
+                        &mut transfer_guard,
+                        (&state.completed, &state.completed_handler),
+                    )?;
+                }
+                NodeMessage::Ping { nonce } => send_msg(enc, &NodeMessage::Pong { nonce })?,
+                NodeMessage::TransferComplete { .. }
+                | NodeMessage::Pong { .. }
+                | NodeMessage::Ack => {}
+            }
+        }
+        Ok(())
     }
 
     fn map_handshake_err(err: HandshakeError) -> NodeError {

@@ -100,7 +100,7 @@ use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
 #[cfg(test)]
 use session::record_peer_rtt;
-use session::{SessionPending, SessionState, WorkerEntry};
+use session::{SessionState, WorkerEntry};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Shutdown, SocketAddr, TcpListener};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -129,15 +129,17 @@ impl Drop for ShutdownCompleteGuard<'_> {
 
 pub use transfer::{ActiveTransferMeta, CompletedFileMeta, CompletedHandler};
 #[cfg(test)]
-use transfer::{finish_completed_file, store_completed_with_limits, CompletedFile};
-use transfer::{dispatch_transfer_message, CompletedStore, PeerTransferGuard};
+use transfer::{
+    finish_completed_file, store_completed_with_limits, CompletedFile, PeerTransferGuard,
+};
+use transfer::CompletedStore;
 
 pub use sync::LwwDigest;
 #[cfg(test)]
 use sync::{
     lww_summary, record_peer_digest_with_limits, split_lww_digest_batches, split_lww_map_batches,
 };
-use sync::{dispatch_sync_message, merge_or_set_bounded, or_set_entries, PeerDigests};
+use sync::{merge_or_set_bounded, or_set_entries, PeerDigests};
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
     map: &'a mut HashMap<PeerId, V>,
@@ -489,62 +491,6 @@ impl MeshNode {
     pub fn peer_digest_snapshot(&self, peer: PeerId) -> Option<LwwDigest> {
         lock_recover(&self.peer_lww_digests).get(&peer).cloned()
     }
-
-    pub(in crate::node) fn handle_peer_session(
-        session_id: u64,
-        enc: &mut EncryptedStream,
-        state: SessionState,
-    ) -> Result<(), NodeError> {
-        let remote_peer = enc.remote_peer();
-        let mut transfer_guard = PeerTransferGuard {
-            session_id,
-            peer: remote_peer,
-            names: HashSet::new(),
-            states: Arc::clone(&state.transfer_states),
-            owners: Arc::clone(&state.transfer_owners),
-        };
-        let mut pending = SessionPending::default();
-        while !state.shutdown.load(Ordering::SeqCst) {
-            let Ok(plaintext) = enc.recv_encrypted() else {
-                break;
-            };
-            if state.shutdown.load(Ordering::SeqCst) {
-                break;
-            }
-            let msg = decode_msg(&plaintext)?;
-            pending.validate_continuation(&msg)?;
-            match msg {
-                msg @ (NodeMessage::SyncLwwRequest { .. }
-                | NodeMessage::SyncLwwResponse { .. }
-                | NodeMessage::SyncLwwDigestRequest
-                | NodeMessage::SyncLwwDigestResponse { .. }
-                | NodeMessage::SyncOrSetRequest
-                | NodeMessage::SyncOrSetResponse { .. }
-                | NodeMessage::SyncOrSetChunk { .. }) => {
-                    if dispatch_sync_message(enc, remote_peer, msg, &mut pending, &state)? {
-                        return Ok(());
-                    }
-                }
-                msg @ (NodeMessage::SendFileManifest { .. }
-                | NodeMessage::SendFileChunk { .. }) => {
-                    dispatch_transfer_message(
-                        session_id,
-                        enc,
-                        remote_peer,
-                        msg,
-                        &mut transfer_guard,
-                        (&state.completed, &state.completed_handler),
-                    )?;
-                }
-                NodeMessage::Ping { nonce } => send_msg(enc, &NodeMessage::Pong { nonce })?,
-                NodeMessage::TransferComplete { .. }
-                | NodeMessage::Pong { .. }
-                | NodeMessage::Ack => {}
-            }
-        }
-        Ok(())
-    }
-
 }
 
 impl Drop for MeshNode {
