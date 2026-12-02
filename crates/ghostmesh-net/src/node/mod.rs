@@ -192,7 +192,7 @@ pub use sync::LwwDigest;
 use sync::{record_peer_digest_with_limits, split_lww_digest_batches};
 use sync::{
     lww_delta_against, lww_summary, record_peer_digest, recv_lww_digest, reset_peer_digest,
-    send_lww_digest_batches, split_lww_map_batches, PeerDigests,
+    send_lww_digest_batches, send_or_set_payload, split_lww_map_batches, PeerDigests,
 };
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
@@ -296,42 +296,6 @@ pub(super) fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
         NodeMessage::Ack => Ok(()),
         _ => Err(NodeError::Protocol("expected Ack".into())),
     }
-}
-
-fn send_or_set_payload(
-    enc: &mut EncryptedStream,
-    state: &OrSet<String>,
-    ack_final: bool,
-    shutdown: Option<&AtomicBool>,
-) -> Result<(), NodeError> {
-    let encoded = serde_json::to_vec(state)?;
-    if encoded.len() + 128 <= MAX_SYNC_BATCH_BYTES {
-        let msg = NodeMessage::SyncOrSetResponse {
-            state: state.clone(),
-        };
-        send_msg(enc, &msg)?;
-        if ack_final {
-            expect_ack(enc)?;
-        }
-        return Ok(());
-    }
-    let chunks: Vec<&[u8]> = encoded.chunks(ORSET_CHUNK_RAW_BYTES).collect();
-    let total = chunks.len();
-    for (idx, chunk) in chunks.into_iter().enumerate() {
-        if shutdown.is_some_and(|s| s.load(Ordering::SeqCst)) {
-            return Ok(());
-        }
-        let has_more = idx + 1 < total;
-        let msg = NodeMessage::SyncOrSetChunk {
-            data: chunk.to_vec(),
-            has_more,
-        };
-        send_msg(enc, &msg)?;
-        if has_more || ack_final {
-            expect_ack(enc)?;
-        }
-    }
-    Ok(())
 }
 
 fn or_set_entries(set: &OrSet<String>) -> usize {

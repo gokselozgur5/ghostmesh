@@ -3,10 +3,10 @@
 use super::{
     expect_ack, json_byte_len, lock_recover, recv_msg, send_msg, touch_lru_peer, NodeError,
     NodeMessage, MAX_CRDT_SYNC_BYTES, MAX_LWW_ENTRIES, MAX_PEER_DIGEST_KEYS,
-    MAX_PEER_DIGEST_PEERS, MAX_SYNC_BATCH_BYTES,
+    MAX_PEER_DIGEST_PEERS, MAX_SYNC_BATCH_BYTES, ORSET_CHUNK_RAW_BYTES,
 };
 use crate::handshake::EncryptedStream;
-use ghostmesh_core::crdt::{HlcTimestamp, LwwMap};
+use ghostmesh_core::crdt::{HlcTimestamp, LwwMap, OrSet};
 use ghostmesh_core::identity::PeerId;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -191,4 +191,40 @@ pub(super) fn recv_lww_digest(
         }
         send_msg(enc, &NodeMessage::Ack)?;
     }
+}
+
+pub(super) fn send_or_set_payload(
+    enc: &mut EncryptedStream,
+    state: &OrSet<String>,
+    ack_final: bool,
+    shutdown: Option<&AtomicBool>,
+) -> Result<(), NodeError> {
+    let encoded = serde_json::to_vec(state)?;
+    if encoded.len() + 128 <= MAX_SYNC_BATCH_BYTES {
+        let msg = NodeMessage::SyncOrSetResponse {
+            state: state.clone(),
+        };
+        send_msg(enc, &msg)?;
+        if ack_final {
+            expect_ack(enc)?;
+        }
+        return Ok(());
+    }
+    let chunks: Vec<&[u8]> = encoded.chunks(ORSET_CHUNK_RAW_BYTES).collect();
+    let total = chunks.len();
+    for (idx, chunk) in chunks.into_iter().enumerate() {
+        if shutdown.is_some_and(|s| s.load(Ordering::SeqCst)) {
+            return Ok(());
+        }
+        let has_more = idx + 1 < total;
+        let msg = NodeMessage::SyncOrSetChunk {
+            data: chunk.to_vec(),
+            has_more,
+        };
+        send_msg(enc, &msg)?;
+        if has_more || ack_final {
+            expect_ack(enc)?;
+        }
+    }
+    Ok(())
 }
