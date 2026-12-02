@@ -183,16 +183,15 @@ pub(super) fn dispatch_transfer_message(
             file_name,
             chunk_index,
             data,
-        } => {
-            if MeshNode::on_chunk(
-                session_id,
-                (remote_peer, &file_name, chunk_index, &data),
-                &transfer_guard.states,
-                &transfer_guard.owners,
-                completion,
-            )? {
-                transfer_guard.names.remove(&file_name);
-            }
+        } if MeshNode::on_chunk(
+            session_id,
+            (remote_peer, &file_name, chunk_index, &data),
+            &transfer_guard.states,
+            &transfer_guard.owners,
+            completion,
+        )? =>
+        {
+            transfer_guard.names.remove(&file_name);
         }
         _ => {}
     }
