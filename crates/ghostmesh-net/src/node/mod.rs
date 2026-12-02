@@ -167,8 +167,8 @@ impl Drop for WorkerGuard {
 
 pub use transfer::{ActiveTransferMeta, CompletedFileMeta, CompletedHandler};
 #[cfg(test)]
-use transfer::{store_completed_with_limits, CompletedFile};
-use transfer::{finish_completed_file, CompletedStore, PeerTransferGuard};
+use transfer::{finish_completed_file, store_completed_with_limits, CompletedFile};
+use transfer::{handle_send_file_manifest, CompletedStore, PeerTransferGuard};
 
 #[derive(Clone)]
 struct SessionState {
@@ -1150,51 +1150,13 @@ impl MeshNode {
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SendFileManifest { manifest } => {
-                    manifest.validate(MAX_TRANSFER_BYTES)?;
-                    let name = manifest.file_name.clone();
-                    let key = (remote_peer, name.clone());
-                    if manifest.total_size == 0 {
-                        {
-                            let mut states = lock_recover(&transfer_states);
-                            let mut owners = lock_recover(&transfer_owners);
-                            if states.contains_key(&key)
-                                && owners.get(&key).copied() != Some(session_id)
-                            {
-                                return Err(NodeError::Protocol(
-                                    "transfer already in progress".into(),
-                                ));
-                            }
-                            states.remove(&key);
-                            owners.remove(&key);
-                            transfer_guard.names.remove(&name);
-                        }
-                        finish_completed_file(
-                            &completed,
-                            &completed_handler,
-                            name,
-                            Vec::new(),
-                            &manifest,
-                        )?;
-                    } else {
-                        let new_state = TransferState::new(manifest)?;
-                        {
-                            let mut states = lock_recover(&transfer_states);
-                            let mut owners = lock_recover(&transfer_owners);
-                            if states.contains_key(&key)
-                                && owners.get(&key).copied() != Some(session_id)
-                            {
-                                return Err(NodeError::Protocol(
-                                    "transfer already in progress".into(),
-                                ));
-                            }
-                            if states.len() >= MAX_ACTIVE_TRANSFERS && !states.contains_key(&key) {
-                                return Err(NodeError::TransferCapacityReached);
-                            }
-                            states.insert(key.clone(), new_state);
-                            owners.insert(key, session_id);
-                            transfer_guard.names.insert(name);
-                        }
-                    }
+                    handle_send_file_manifest(
+                        session_id,
+                        remote_peer,
+                        manifest,
+                        &mut transfer_guard,
+                        (&completed, &completed_handler),
+                    )?;
                     send_msg(enc, &NodeMessage::Ack)?;
                 }
                 NodeMessage::SendFileChunk {
