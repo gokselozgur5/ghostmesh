@@ -189,10 +189,10 @@ struct SessionState {
 
 pub use sync::LwwDigest;
 #[cfg(test)]
-use sync::record_peer_digest_with_limits;
+use sync::{record_peer_digest_with_limits, split_lww_digest_batches};
 use sync::{
-    lww_delta_against, lww_summary, record_peer_digest, reset_peer_digest,
-    send_lww_digest_batches, split_lww_digest_batches, split_lww_map_batches, PeerDigests,
+    lww_delta_against, lww_summary, record_peer_digest, recv_lww_digest, reset_peer_digest,
+    send_lww_digest_batches, split_lww_map_batches, PeerDigests,
 };
 
 pub(super) fn touch_lru_peer<'a, V: Default>(
@@ -295,32 +295,6 @@ pub(super) fn expect_ack(enc: &mut EncryptedStream) -> Result<(), NodeError> {
     match recv_msg(enc)? {
         NodeMessage::Ack => Ok(()),
         _ => Err(NodeError::Protocol("expected Ack".into())),
-    }
-}
-
-fn recv_lww_digest(enc: &mut EncryptedStream, mut acc: LwwDigest) -> Result<LwwDigest, NodeError> {
-    let mut bytes = 0usize;
-    loop {
-        let NodeMessage::SyncLwwDigestResponse { known, has_more } = recv_msg(enc)? else {
-            return Err(NodeError::Protocol("expected SyncLwwDigestResponse".into()));
-        };
-        bytes = bytes.saturating_add(json_byte_len(&known)?);
-        if (known.is_empty() && has_more)
-            || bytes > MAX_CRDT_SYNC_BYTES
-            || known.len() > MAX_LWW_ENTRIES
-        {
-            return Err(NodeError::Protocol("invalid SyncLwwDigestResponse".into()));
-        }
-        for (k, ts) in known {
-            acc.entry(k).and_modify(|c| *c = (*c).max(ts)).or_insert(ts);
-        }
-        if acc.len() > MAX_LWW_ENTRIES {
-            return Err(NodeError::Protocol("LWW digest capacity exceeded".into()));
-        }
-        if !has_more {
-            return Ok(acc);
-        }
-        send_msg(enc, &NodeMessage::Ack)?;
     }
 }
 
