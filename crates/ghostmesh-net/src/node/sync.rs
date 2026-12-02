@@ -1,9 +1,9 @@
 //! LWW-Map and OR-Set CRDT synchronization helpers.
 
 use super::{
-    expect_ack, json_byte_len, lock_recover, recv_msg, send_msg, touch_lru_peer, NodeError,
-    NodeMessage, MAX_CRDT_SYNC_BYTES, MAX_LWW_ENTRIES, MAX_PEER_DIGEST_KEYS,
-    MAX_PEER_DIGEST_PEERS, MAX_SYNC_BATCH_BYTES, ORSET_CHUNK_RAW_BYTES,
+    expect_ack, json_byte_len, lock_recover, recv_msg, send_msg, touch_lru_peer,
+    validate_lww_map, NodeError, NodeMessage, MAX_CRDT_SYNC_BYTES, MAX_LWW_ENTRIES,
+    MAX_PEER_DIGEST_KEYS, MAX_PEER_DIGEST_PEERS, MAX_SYNC_BATCH_BYTES, ORSET_CHUNK_RAW_BYTES,
 };
 use crate::handshake::EncryptedStream;
 use ghostmesh_core::crdt::{HlcTimestamp, LwwMap, OrSet};
@@ -292,4 +292,33 @@ pub(super) fn merge_or_set_bounded(
 ) -> Result<(), NodeError> {
     validate_or_set(&incoming, max_entries)?;
     merge_or_set_guard(&mut lock_recover(target), incoming, max_entries)
+}
+
+pub(super) fn merge_lww_guard(
+    guard: &mut LwwMap<String, String>,
+    incoming: LwwMap<String, String>,
+    max_entries: usize,
+) -> Result<(), NodeError> {
+    validate_lww_map(&incoming)?;
+    if incoming.entries().len() > max_entries {
+        return Err(NodeError::Protocol("oversized LWW state".into()));
+    }
+    let new_keys = incoming
+        .entries()
+        .keys()
+        .filter(|k| !guard.entries().contains_key(*k))
+        .count();
+    if guard.entries().len().saturating_add(new_keys) > max_entries {
+        return Err(NodeError::Protocol("LWW capacity exceeded".into()));
+    }
+    guard.merge(incoming);
+    Ok(())
+}
+
+pub(super) fn merge_lww_bounded(
+    target: &Mutex<LwwMap<String, String>>,
+    incoming: LwwMap<String, String>,
+    max_entries: usize,
+) -> Result<(), NodeError> {
+    merge_lww_guard(&mut lock_recover(target), incoming, max_entries)
 }
