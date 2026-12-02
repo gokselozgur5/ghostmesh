@@ -12,6 +12,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 pub(super) type WorkerEntry = (Option<TcpStream>, JoinHandle<()>);
 
@@ -106,5 +107,40 @@ impl MeshNode {
                 },
             );
         })
+    }
+
+    pub(in crate::node) fn accept_loop_with(
+        shutdown: &AtomicBool,
+        active_peers: &Arc<AtomicUsize>,
+        workers: &Arc<Mutex<HashMap<u64, WorkerEntry>>>,
+        mut accept_next: impl FnMut() -> io::Result<TcpStream>,
+        mut spawn_worker: impl FnMut(TcpStream, WorkerGuard) -> io::Result<JoinHandle<()>>,
+    ) {
+        let mut next_id = 0u64;
+        while !shutdown.load(Ordering::SeqCst) {
+            match accept_next() {
+                Ok(stream) => {
+                    if shutdown.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    Self::dispatch_accepted_stream(
+                        stream,
+                        &mut next_id,
+                        active_peers,
+                        workers,
+                        &mut spawn_worker,
+                    );
+                }
+                Err(ref e) => match classify_accept_error(e) {
+                    AcceptErrorAction::Continue => continue,
+                    AcceptErrorAction::Backoff => {
+                        if !shutdown.load(Ordering::SeqCst) {
+                            std::thread::sleep(Duration::from_millis(15));
+                        }
+                    }
+                    AcceptErrorAction::Break => break,
+                },
+            }
+        }
     }
 }

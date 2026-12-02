@@ -98,7 +98,7 @@ pub enum NodeMessage {
 
 use ghostmesh_core::identity::PeerIdentity;
 use ghostmesh_core::transfer::TransferState;
-use session::{classify_accept_error, AcceptErrorAction, SessionState, WorkerEntry, WorkerGuard};
+use session::{SessionState, WorkerEntry, WorkerGuard};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -502,42 +502,7 @@ impl MeshNode {
         lock_recover(&self.peer_lww_digests).get(&peer).cloned()
     }
 
-    pub(in crate::node) fn accept_loop_with(
-        shutdown: &AtomicBool,
-        active_peers: &Arc<AtomicUsize>,
-        workers: &Arc<Mutex<HashMap<u64, WorkerEntry>>>,
-        mut accept_next: impl FnMut() -> io::Result<TcpStream>,
-        mut spawn_worker: impl FnMut(TcpStream, WorkerGuard) -> io::Result<JoinHandle<()>>,
-    ) {
-        let mut next_id = 0u64;
-        while !shutdown.load(Ordering::SeqCst) {
-            match accept_next() {
-                Ok(stream) => {
-                    if shutdown.load(Ordering::SeqCst) {
-                        break;
-                    }
-                    Self::dispatch_accepted_stream(
-                        stream,
-                        &mut next_id,
-                        active_peers,
-                        workers,
-                        &mut spawn_worker,
-                    );
-                }
-                Err(ref e) => match classify_accept_error(e) {
-                    AcceptErrorAction::Continue => continue,
-                    AcceptErrorAction::Backoff => {
-                        if !shutdown.load(Ordering::SeqCst) {
-                            std::thread::sleep(Duration::from_millis(15));
-                        }
-                    }
-                    AcceptErrorAction::Break => break,
-                },
-            }
-        }
-    }
-
-    fn dispatch_accepted_stream(
+    pub(in crate::node) fn dispatch_accepted_stream(
         stream: TcpStream,
         next_id: &mut u64,
         active_peers: &Arc<AtomicUsize>,
