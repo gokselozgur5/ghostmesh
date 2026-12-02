@@ -1,3 +1,7 @@
+mod session;
+mod sync;
+mod transfer;
+
 use crate::handshake::{EncryptedStream, HandshakeError};
 use ghostmesh_core::crdt::{HlcTimestamp, LwwMap, OrSet};
 use ghostmesh_core::identity::PeerId;
