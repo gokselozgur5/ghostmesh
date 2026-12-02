@@ -325,6 +325,58 @@ pub(super) fn merge_lww_bounded(
     merge_lww_guard(&mut lock_recover(target), incoming, max_entries)
 }
 
+pub(super) fn handle_sync_lww_request(
+    enc: &mut EncryptedStream,
+    remote_peer: PeerId,
+    known: LwwDigest,
+    has_more: bool,
+    pending: &mut Option<(LwwDigest, usize)>,
+    lww_map: &Mutex<LwwMap<String, String>>,
+    digests: (&Mutex<PeerDigests>, &Mutex<VecDeque<PeerId>>),
+    shutdown: &AtomicBool,
+) -> Result<bool, NodeError> {
+    if known.is_empty() && has_more {
+        return Err(NodeError::Protocol("empty SyncLwwRequest batch".into()));
+    }
+    let (mut acc, mut bytes) = pending.take().unwrap_or_default();
+    bytes += json_byte_len(&known)?;
+    if bytes > MAX_CRDT_SYNC_BYTES {
+        return Err(NodeError::Protocol("oversized LWW digest payload".into()));
+    }
+    {
+        let map = lock_recover(lww_map);
+        for (k, ts) in known {
+            if map.get_entry(&k).is_some() {
+                acc.entry(k).and_modify(|c| *c = (*c).max(ts)).or_insert(ts);
+            }
+        }
+    }
+    if has_more {
+        *pending = Some((acc, bytes));
+        send_msg(enc, &NodeMessage::Ack)?;
+        return Ok(false);
+    }
+    record_peer_digest(digests.0, digests.1, remote_peer, &acc);
+    let delta = lww_delta_against(&lock_recover(lww_map), &acc);
+    let batches = split_lww_map_batches(&delta, MAX_SYNC_BATCH_BYTES)?;
+    let total = batches.len();
+    for (idx, batch) in batches.into_iter().enumerate() {
+        if shutdown.load(Ordering::SeqCst) {
+            return Ok(true);
+        }
+        let has_more = idx + 1 < total;
+        let resp = NodeMessage::SyncLwwResponse {
+            delta: batch,
+            has_more,
+        };
+        send_msg(enc, &resp)?;
+        if has_more {
+            expect_ack(enc)?;
+        }
+    }
+    Ok(false)
+}
+
 impl MeshNode {
     pub fn sync_lww_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
         let mut enc = self.connect_peer(peer_addr)?;
