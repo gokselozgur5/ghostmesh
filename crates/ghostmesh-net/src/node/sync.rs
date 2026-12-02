@@ -2,14 +2,16 @@
 
 use super::{
     expect_ack, json_byte_len, lock_recover, recv_msg, send_msg, touch_lru_peer,
-    validate_lww_map, NodeError, NodeMessage, MAX_CRDT_SYNC_BYTES, MAX_LWW_ENTRIES,
-    MAX_PEER_DIGEST_KEYS, MAX_PEER_DIGEST_PEERS, MAX_SYNC_BATCH_BYTES, ORSET_CHUNK_RAW_BYTES,
+    validate_lww_map, MeshNode, NodeError, NodeMessage, MAX_CRDT_SYNC_BYTES, MAX_LWW_ENTRIES,
+    MAX_ORSET_ENTRIES, MAX_PEER_DIGEST_KEYS, MAX_PEER_DIGEST_PEERS, MAX_SYNC_BATCH_BYTES,
+    ORSET_CHUNK_RAW_BYTES,
 };
 use crate::handshake::EncryptedStream;
 use ghostmesh_core::crdt::{HlcTimestamp, LwwMap, OrSet};
 use ghostmesh_core::identity::PeerId;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
@@ -321,4 +323,21 @@ pub(super) fn merge_lww_bounded(
     max_entries: usize,
 ) -> Result<(), NodeError> {
     merge_lww_guard(&mut lock_recover(target), incoming, max_entries)
+}
+
+impl MeshNode {
+    /// Synchronizes OrSet state bidirectionally with the peer at `peer_addr`.
+    pub fn sync_or_set_with(&self, peer_addr: SocketAddr) -> Result<(), NodeError> {
+        let mut enc = self.connect_peer(peer_addr)?;
+        send_msg(&mut enc, &NodeMessage::SyncOrSetRequest)?;
+        let remote_state = recv_or_set_payload(&mut enc)?;
+        validate_or_set(&remote_state, MAX_ORSET_ENTRIES)?;
+        let my_state = {
+            let mut guard = lock_recover(&self.or_set);
+            let local = guard.clone();
+            merge_or_set_guard(&mut guard, remote_state, MAX_ORSET_ENTRIES)?;
+            local
+        };
+        send_or_set_payload(&mut enc, &my_state, true, None)
+    }
 }
