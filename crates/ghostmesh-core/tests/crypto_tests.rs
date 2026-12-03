@@ -309,3 +309,14 @@ fn session_cipher_rejects_replayed_nonce() {
         CryptoError::ReplayOrOutOfOrder(0, 1)
     );
 }
+
+#[test]
+fn session_cipher_large_payload_roundtrip() {
+    let key = SessionKey([15u8; 32]);
+    let mut tx = SessionCipher::new(key.clone());
+    let mut rx = SessionCipher::new(key);
+
+    let payload = vec![0xABu8; 64 * 1024];
+    let (nonce, ct) = tx.encrypt(&payload).unwrap();
+    assert_eq!(rx.decrypt(nonce, &ct).unwrap(), payload);
+}
