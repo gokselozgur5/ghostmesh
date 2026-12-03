@@ -259,3 +259,12 @@ fn session_cipher_empty_payload_roundtrip() {
     let (nonce, ct) = tx.encrypt(b"").unwrap();
     assert_eq!(rx.decrypt(nonce, &ct).unwrap(), b"");
 }
+
+#[test]
+fn session_cipher_rejects_wrong_key() {
+    let mut tx = SessionCipher::new(SessionKey([1u8; 32]));
+    let mut rx = SessionCipher::new(SessionKey([2u8; 32]));
+
+    let (nonce, ct) = tx.encrypt(b"secret").unwrap();
+    assert_eq!(rx.decrypt(nonce, &ct).unwrap_err(), CryptoError::DecryptionFailed);
+}
