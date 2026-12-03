@@ -282,3 +282,18 @@ fn sync_state_disjoint_peer_merge_unions_files() {
     assert!(s_a.active_files.contains(&"alpha.txt".to_string()));
     assert!(s_a.active_files.contains(&"beta.txt".to_string()));
 }
+
+#[test]
+fn sync_state_merge_is_commutative_on_file_hashes() {
+    let (p_a, p_b) = (PeerId([6u8; 32]), PeerId([7u8; 32]));
+    let m_a = vec![ChunkManifest::build("doc.txt".into(), b"v1", 64).unwrap()];
+    let m_b = vec![ChunkManifest::build("doc.txt".into(), b"v2", 64).unwrap()];
+    let mut ab = SyncState::from_manifests(p_a, &m_a, 1_000);
+    let mut ba = SyncState::from_manifests(p_b, &m_b, 2_000);
+    let s_a_orig = ab.clone();
+    let s_b_orig = ba.clone();
+
+    ab.merge(&s_b_orig, 3_000);
+    ba.merge(&s_a_orig, 3_000);
+    assert_eq!(ab.file_hashes.get(&"doc.txt".to_string()), ba.file_hashes.get(&"doc.txt".to_string()));
+}
