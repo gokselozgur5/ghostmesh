@@ -262,3 +262,10 @@ fn sync_state_merge_is_idempotent_on_empty_and_identical_states() {
     empty.merge(&empty_clone, 500);
     assert_eq!(empty.active_files.record_count(), 0);
 }
+
+#[test]
+fn sync_state_from_empty_manifests_has_zero_records() {
+    let p_a = PeerId([3u8; 32]);
+    let state = SyncState::from_manifests(p_a, &[], 1_000);
+    assert_eq!(state.active_files.record_count(), 0);
+}
