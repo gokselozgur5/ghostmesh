@@ -234,3 +234,10 @@ fn test_read_frame_empty_stream_returns_unexpected_eof() {
     let err = ghostmesh_net::wire::read_frame(&mut cursor).unwrap_err();
     assert!(matches!(err, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
 }
+
+#[test]
+fn test_read_typed_frame_empty_stream_returns_unexpected_eof() {
+    let mut cursor = Cursor::new(Vec::<u8>::new());
+    let err = ghostmesh_net::wire::read_typed_frame(&mut cursor).unwrap_err();
+    assert!(matches!(err, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
+}
