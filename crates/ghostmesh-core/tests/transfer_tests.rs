@@ -391,3 +391,17 @@ fn chunk_manifest_rejects_zero_chunk_size() {
         Err(TransferError::InvalidChunkSize)
     );
 }
+
+#[test]
+fn disk_transfer_state_duplicate_chunk_is_idempotent() {
+    let payload = b"abcdefgh";
+    let manifest = ChunkManifest::build("dup.bin".into(), payload, 4).unwrap();
+    let mut state = DiskTransferState::new(manifest, Cursor::new(Vec::new())).unwrap();
+
+    state.verify_and_store_chunk(0, b"abcd").unwrap();
+    state.verify_and_store_chunk(0, b"abcd").unwrap();
+    state.verify_and_store_chunk(1, b"efgh").unwrap();
+
+    assert!(state.is_complete());
+    assert!(state.finalize_and_verify().is_ok());
+}
