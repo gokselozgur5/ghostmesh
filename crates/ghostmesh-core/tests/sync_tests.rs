@@ -245,3 +245,20 @@ fn sync_state_saturates_without_wrapping_at_u64_max() {
     assert_eq!(local.hlc.logical, u16::MAX);
     assert!(local.hlc >= remote.hlc);
 }
+
+#[test]
+fn sync_state_merge_is_idempotent_on_empty_and_identical_states() {
+    let p_a = PeerId([1u8; 32]);
+    let manifests = vec![ChunkManifest::build("a.txt".into(), b"hello", 64).unwrap()];
+    let mut s1 = SyncState::from_manifests(p_a, &manifests, 1_000);
+    let s2 = s1.clone();
+
+    s1.merge(&s2, 1_000);
+    assert!(s1.active_files.contains(&"a.txt".to_string()));
+    assert_eq!(s1.file_hashes.get(&"a.txt".to_string()), s2.file_hashes.get(&"a.txt".to_string()));
+
+    let mut empty = SyncState::new(p_a);
+    let empty_clone = empty.clone();
+    empty.merge(&empty_clone, 500);
+    assert!(empty.active_files.is_empty());
+}
