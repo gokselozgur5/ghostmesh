@@ -295,3 +295,17 @@ fn session_cipher_rejects_wrong_nonce() {
         CryptoError::ReplayOrOutOfOrder(1, 0)
     );
 }
+
+#[test]
+fn session_cipher_rejects_replayed_nonce() {
+    let key = SessionKey([12u8; 32]);
+    let mut tx = SessionCipher::new(key.clone());
+    let mut rx = SessionCipher::new(key);
+
+    let (nonce, ct) = tx.encrypt(b"replay").unwrap();
+    assert_eq!(rx.decrypt(nonce, &ct).unwrap(), b"replay");
+    assert_eq!(
+        rx.decrypt(nonce, &ct).unwrap_err(),
+        CryptoError::ReplayOrOutOfOrder(0, 1)
+    );
+}
