@@ -174,3 +174,17 @@ fn announcement_window_rejects_tampered_before_window_check() {
         Err(AnnouncementError::Identity(IdentityError::InvalidLength))
     );
 }
+
+#[test]
+fn peer_identity_seed_determinism_and_domain_separation() {
+    let id_a1 = PeerIdentity::from_seed(&[1u8; 32]);
+    let id_a2 = PeerIdentity::from_seed(&[1u8; 32]);
+    let id_b = PeerIdentity::from_seed(&[2u8; 32]);
+
+    assert_eq!(id_a1.peer_id(), id_a2.peer_id());
+    assert_ne!(id_a1.peer_id(), id_b.peer_id());
+    assert_eq!(
+        PeerId::from_verifying_key(&id_a1.verifying_key()),
+        id_a1.peer_id()
+    );
+}
