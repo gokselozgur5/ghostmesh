@@ -197,3 +197,11 @@ fn peer_id_hex_display_and_parse_roundtrip() {
     assert_eq!(parsed, id);
     assert_eq!(hex_str.len(), 64);
 }
+
+#[test]
+fn peer_identity_rejects_tampered_message_signature() {
+    let id = PeerIdentity::from_seed(&[11u8; 32]);
+    let sig = id.sign(b"original-payload");
+    assert!(id.peer_id().verify(b"original-payload", &sig).is_ok());
+    assert!(id.peer_id().verify(b"tampered-payload", &sig).is_err());
+}
