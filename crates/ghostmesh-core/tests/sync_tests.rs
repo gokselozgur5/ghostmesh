@@ -269,3 +269,16 @@ fn sync_state_from_empty_manifests_has_zero_records() {
     let state = SyncState::from_manifests(p_a, &[], 1_000);
     assert_eq!(state.active_files.record_count(), 0);
 }
+
+#[test]
+fn sync_state_disjoint_peer_merge_unions_files() {
+    let (p_a, p_b) = (PeerId([4u8; 32]), PeerId([5u8; 32]));
+    let m_a = vec![ChunkManifest::build("alpha.txt".into(), b"aaa", 64).unwrap()];
+    let m_b = vec![ChunkManifest::build("beta.txt".into(), b"bbb", 64).unwrap()];
+    let mut s_a = SyncState::from_manifests(p_a, &m_a, 1_000);
+    let s_b = SyncState::from_manifests(p_b, &m_b, 1_100);
+
+    s_a.merge(&s_b, 1_200);
+    assert!(s_a.active_files.contains(&"alpha.txt".to_string()));
+    assert!(s_a.active_files.contains(&"beta.txt".to_string()));
+}
