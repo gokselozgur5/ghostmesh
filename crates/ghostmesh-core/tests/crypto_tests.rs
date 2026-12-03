@@ -195,3 +195,15 @@ fn empty_plaintext_roundtrip_and_tamper_rejection() {
     );
     assert_eq!(rx.decrypt(n1, &ct1).unwrap(), b"payload");
 }
+
+#[test]
+fn session_cipher_wrong_key_fails_without_advancing_nonce() {
+    let mut tx = SessionCipher::new(SessionKey([1u8; 32]));
+    let mut rx_wrong = SessionCipher::new(SessionKey([2u8; 32]));
+
+    let (nonce, ct) = tx.encrypt(b"secret").unwrap();
+    assert_eq!(
+        rx_wrong.decrypt(nonce, &ct).unwrap_err(),
+        CryptoError::DecryptionFailed
+    );
+}
