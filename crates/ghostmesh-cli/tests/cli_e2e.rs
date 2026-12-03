@@ -1270,3 +1270,13 @@ fn test_cli_inspect_missing_file_exits_nonzero() {
     let _ = std::fs::remove_dir_all(&base);
     assert!(!out.status.success());
 }
+
+#[test]
+fn test_cli_untrust_missing_peer_id_exits_nonzero() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_untrust_missing_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let out = run_cfg(&base, &["untrust"]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(!out.status.success());
+}
