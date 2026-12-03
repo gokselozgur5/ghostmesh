@@ -61,3 +61,37 @@ impl TermSize {
         Self::fallback()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::TermSize;
+
+    #[test]
+    fn term_size_fallback_has_expected_dimensions() {
+        let size = TermSize::fallback();
+        assert_eq!(size.cols, 80);
+        assert_eq!(size.rows, 24);
+    }
+
+    #[test]
+    fn term_size_current_returns_positive_dimensions() {
+        let size = TermSize::current();
+        assert!(size.cols > 0);
+        assert!(size.rows > 0);
+    }
+
+    #[test]
+    fn term_size_copy_preserves_fields() {
+        let a = TermSize::fallback();
+        let b = a;
+        assert_eq!(a.cols, b.cols);
+        assert_eq!(a.rows, b.rows);
+    }
+
+    #[test]
+    fn term_size_custom_fields_are_accessible() {
+        let size = TermSize { cols: 120, rows: 40 };
+        assert_eq!(size.cols, 120);
+        assert_eq!(size.rows, 40);
+    }
+}
