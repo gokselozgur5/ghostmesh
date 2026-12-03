@@ -618,3 +618,20 @@ fn hlc_tick_advances_on_newer_wall_clock_and_orders_by_peer() {
     let same_b = HlcTimestamp::new(1025, 0, p2);
     assert!(same_a < same_b);
 }
+
+#[test]
+fn hlc_merge_preserves_local_when_ahead_and_advances_equal_physical() {
+    let p1 = PeerId([1u8; 32]);
+    let p2 = PeerId([2u8; 32]);
+
+    let local_ahead = HlcTimestamp::new(2000, 3, p1);
+    let remote_behind = HlcTimestamp::new(1900, 9, p2);
+    let merged = local_ahead.merge(&remote_behind, 1950, p1);
+    assert_eq!(merged.physical_ms, 2000);
+    assert_eq!(merged.logical, 4);
+
+    let remote_equal = HlcTimestamp::new(2000, 7, p2);
+    let merged_eq = local_ahead.merge(&remote_equal, 1950, p1);
+    assert_eq!(merged_eq.physical_ms, 2000);
+    assert_eq!(merged_eq.logical, 8);
+}
