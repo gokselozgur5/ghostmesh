@@ -635,3 +635,19 @@ fn hlc_merge_preserves_local_when_ahead_and_advances_equal_physical() {
     assert_eq!(merged_eq.physical_ms, 2000);
     assert_eq!(merged_eq.logical, 8);
 }
+
+#[test]
+fn pncounter_multi_peer_merge_with_empty_counter() {
+    let (p1, p2) = (PeerId([1u8; 32]), PeerId([2u8; 32]));
+    let mut counter = PNCounter::new();
+    counter.increment(p1, 12);
+    counter.decrement(p2, 5);
+
+    let empty = PNCounter::new();
+    counter.merge(&empty);
+    assert_eq!(counter.value(), 7);
+
+    let mut target = PNCounter::new();
+    target.merge(&counter);
+    assert_eq!(target.value(), 7);
+}
