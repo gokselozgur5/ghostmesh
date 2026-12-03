@@ -206,3 +206,11 @@ fn peer_identity_rejects_tampered_message_signature() {
     assert!(id.verifying_key().verify_strict(b"original-payload", &sig).is_ok());
     assert!(id.verifying_key().verify_strict(b"tampered-payload", &sig).is_err());
 }
+
+#[test]
+fn peer_id_to_hex_matches_display() {
+    let id = PeerIdentity::from_seed(&[13u8; 32]).peer_id();
+    let hex = id.to_hex();
+    assert_eq!(hex.len(), 64);
+    assert_eq!(hex, id.to_string());
+}
