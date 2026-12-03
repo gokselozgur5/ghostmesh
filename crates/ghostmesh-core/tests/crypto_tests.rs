@@ -249,3 +249,13 @@ fn session_cipher_rejects_truncated_ciphertext() {
         CryptoError::DecryptionFailed
     );
 }
+
+#[test]
+fn session_cipher_empty_payload_roundtrip() {
+    let key = SessionKey([7u8; 32]);
+    let mut tx = SessionCipher::new(key.clone());
+    let mut rx = SessionCipher::new(key);
+
+    let (nonce, ct) = tx.encrypt(b"").unwrap();
+    assert_eq!(rx.decrypt(nonce, &ct).unwrap(), b"");
+}
