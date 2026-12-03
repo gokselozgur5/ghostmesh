@@ -664,3 +664,16 @@ fn pncounter_default_matches_new_and_preserves_negative_state() {
     assert_eq!(cloned, counter);
     assert_eq!(cloned.value(), -15);
 }
+
+#[test]
+fn lww_map_equal_physical_logical_breaks_tie_by_peer_id() {
+    let (p1, p2) = (PeerId([1u8; 32]), PeerId([2u8; 32]));
+    let mut map_a = LwwMap::new();
+    let mut map_b = LwwMap::new();
+
+    map_a.set("k", "from_p1", HlcTimestamp::new(5000, 1, p1));
+    map_b.set("k", "from_p2", HlcTimestamp::new(5000, 1, p2));
+
+    map_a.merge(map_b);
+    assert_eq!(map_a.get(&"k"), Some(&"from_p2"));
+}
