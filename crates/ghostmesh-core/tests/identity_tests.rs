@@ -214,3 +214,9 @@ fn peer_id_to_hex_matches_display() {
     assert_eq!(hex.len(), 64);
     assert_eq!(hex, id.to_string());
 }
+
+#[test]
+fn peer_id_rejects_invalid_hex_length() {
+    assert!(PeerId::from_hex("abcd").is_err());
+    assert!(PeerId::from_hex("").is_err());
+}
