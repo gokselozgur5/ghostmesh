@@ -765,3 +765,22 @@ fn lww_map_merge_is_idempotent_for_identical_state() {
     assert_eq!(map.len(), 2);
 }
 
+#[test]
+fn or_set_concurrent_insert_and_remove_across_peers_add_wins() {
+    let (p1, p2) = (PeerId([1u8; 32]), PeerId([2u8; 32]));
+    let mut s1 = OrSet::new(p1);
+    let mut s2 = OrSet::new(p2);
+
+    s1.insert("shared".to_string());
+    s2.merge(s1.clone());
+
+    s1.remove(&"shared".to_string());
+    s2.insert("shared".to_string());
+
+    s1.merge(s2.clone());
+    s2.merge(s1.clone());
+
+    assert!(s1.contains(&"shared".to_string()));
+    assert!(s2.contains(&"shared".to_string()));
+}
+
