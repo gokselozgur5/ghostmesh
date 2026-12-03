@@ -143,3 +143,41 @@ fn test_empty_payload_roundtrip_for_all_message_kinds() {
     }
     assert_unexpected_eof(&stream[stream.len()..]);
 }
+
+#[test]
+fn test_typed_frame_roundtrip_and_empty_payload() {
+    let mut buf = Vec::new();
+    for kind in ALL_KINDS {
+        ghostmesh_net::wire::write_typed_frame(&mut buf, kind, b"payload").unwrap();
+    }
+    ghostmesh_net::wire::write_typed_frame(&mut buf, MessageKind::Ping, &[]).unwrap();
+
+    let mut cursor = Cursor::new(&buf);
+    for expected in ALL_KINDS {
+        let (kind, payload) = ghostmesh_net::wire::read_typed_frame(&mut cursor).unwrap();
+        assert_eq!(kind, expected);
+        assert_eq!(payload, b"payload");
+    }
+    let (kind, empty) = ghostmesh_net::wire::read_typed_frame(&mut cursor).unwrap();
+    assert_eq!(kind, MessageKind::Ping);
+    assert!(empty.is_empty());
+}
+
+#[test]
+fn test_typed_frame_rejects_empty_raw_unknown_kind_and_oversized() {
+    let mut empty_raw = Vec::new();
+    write_frame(&mut empty_raw, &[]).unwrap();
+    let err = ghostmesh_net::wire::read_typed_frame(&mut Cursor::new(&empty_raw)).unwrap_err();
+    assert!(matches!(err, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
+
+    let mut bad_tag = Vec::new();
+    write_frame(&mut bad_tag, &[250, 1, 2]).unwrap();
+    let err = ghostmesh_net::wire::read_typed_frame(&mut Cursor::new(&bad_tag)).unwrap_err();
+    assert!(matches!(err, WireError::UnknownKind(250)));
+
+    let mut out = Vec::new();
+    let too_big = vec![0u8; MAX_FRAME_BYTES];
+    let err = ghostmesh_net::wire::write_typed_frame(&mut out, MessageKind::FileChunk, &too_big)
+        .unwrap_err();
+    assert!(matches!(err, WireError::FrameTooLarge(len, MAX_FRAME_BYTES) if len == MAX_FRAME_BYTES + 1));
+}
