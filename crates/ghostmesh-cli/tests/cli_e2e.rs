@@ -1302,3 +1302,13 @@ fn test_cli_pack_missing_file_exits_nonzero() {
     let _ = std::fs::remove_dir_all(&base);
     assert!(!out.status.success());
 }
+
+#[test]
+fn test_cli_status_uninitialized_exits_zero() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_status_uninit_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let out = run_cfg(&base, &["status"]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(out.status.success());
+}
