@@ -68,3 +68,32 @@ pub fn read_frame<R: Read>(reader: &mut R) -> Result<Vec<u8>, WireError> {
     reader.read_exact(&mut data)?;
     Ok(data)
 }
+
+/// Writes a length-prefixed frame with a leading 1-byte [`MessageKind`] tag.
+pub fn write_typed_frame<W: Write>(
+    writer: &mut W,
+    kind: MessageKind,
+    payload: &[u8],
+) -> Result<(), WireError> {
+    if payload.len() + 1 > MAX_FRAME_BYTES {
+        return Err(WireError::FrameTooLarge(payload.len() + 1, MAX_FRAME_BYTES));
+    }
+    let mut frame = Vec::with_capacity(1 + payload.len());
+    frame.push(kind.to_u8());
+    frame.extend_from_slice(payload);
+    write_frame(writer, &frame)
+}
+
+/// Reads a length-prefixed frame and splits its leading [`MessageKind`] tag from the payload.
+pub fn read_typed_frame<R: Read>(reader: &mut R) -> Result<(MessageKind, Vec<u8>), WireError> {
+    let mut frame = read_frame(reader)?;
+    if frame.is_empty() {
+        return Err(WireError::Io(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "typed frame missing message kind tag",
+        )));
+    }
+    let kind = MessageKind::from_u8(frame[0])?;
+    let payload = frame.split_off(1);
+    Ok((kind, payload))
+}
