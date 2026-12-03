@@ -180,4 +180,13 @@ mod tests {
         ann.timestamp_ms += 1;
         assert_eq!(ann.verify(), Err(IdentityError::SignatureVerificationFailed));
     }
+
+    #[test]
+    fn verify_rejects_tampered_peer_id() {
+        let id = PeerIdentity::from_seed(&[15u8; 32]);
+        let other = PeerIdentity::from_seed(&[16u8; 32]);
+        let mut ann = PeerAnnouncement::new(&id, 10_000);
+        ann.peer_id = other.peer_id();
+        assert_eq!(ann.verify(), Err(IdentityError::SignatureVerificationFailed));
+    }
 }
