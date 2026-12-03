@@ -268,3 +268,13 @@ fn test_read_frame_truncated_payload_returns_unexpected_eof() {
     let err = ghostmesh_net::wire::read_frame(&mut cursor).unwrap_err();
     assert!(matches!(err, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
 }
+
+#[test]
+fn test_typed_frame_empty_payload_roundtrip() {
+    let mut buf = Vec::new();
+    ghostmesh_net::wire::write_typed_frame(&mut buf, MessageKind::Pong, b"").unwrap();
+    let mut cursor = Cursor::new(&buf);
+    let (kind, payload) = ghostmesh_net::wire::read_typed_frame(&mut cursor).unwrap();
+    assert_eq!(kind, MessageKind::Pong);
+    assert!(payload.is_empty());
+}
