@@ -1291,3 +1291,14 @@ fn test_cli_verify_missing_file_exits_nonzero() {
     let _ = std::fs::remove_dir_all(&base);
     assert!(!out.status.success());
 }
+
+#[test]
+fn test_cli_pack_missing_file_exits_nonzero() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_pack_missing_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let missing = base.join("missing.bin");
+    let out = run_cfg(&base, &["pack", missing.to_str().unwrap()]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(!out.status.success());
+}
