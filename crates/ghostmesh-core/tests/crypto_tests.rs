@@ -207,3 +207,17 @@ fn session_cipher_wrong_key_fails_without_advancing_nonce() {
         CryptoError::DecryptionFailed
     );
 }
+
+#[test]
+fn session_cipher_rejects_future_out_of_order_nonce() {
+    let key = SessionKey([3u8; 32]);
+    let mut tx = SessionCipher::new(key.clone());
+    let mut rx = SessionCipher::new(key);
+
+    let (_n0, _ct0) = tx.encrypt(b"first").unwrap();
+    let (n1, ct1) = tx.encrypt(b"second").unwrap();
+    assert_eq!(
+        rx.decrypt(n1, &ct1).unwrap_err(),
+        CryptoError::ReplayOrOutOfOrder(1, 0)
+    );
+}
