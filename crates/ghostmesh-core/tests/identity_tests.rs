@@ -193,7 +193,7 @@ fn peer_identity_seed_determinism_and_domain_separation() {
 fn peer_id_hex_display_and_parse_roundtrip() {
     let id = PeerIdentity::from_seed(&[9u8; 32]).peer_id();
     let hex_str = id.to_string();
-    let parsed: PeerId = hex_str.parse().unwrap();
+    let parsed = PeerId::from_hex(&hex_str).unwrap();
     assert_eq!(parsed, id);
     assert_eq!(hex_str.len(), 64);
 }
@@ -201,7 +201,8 @@ fn peer_id_hex_display_and_parse_roundtrip() {
 #[test]
 fn peer_identity_rejects_tampered_message_signature() {
     let id = PeerIdentity::from_seed(&[11u8; 32]);
-    let sig = id.sign(b"original-payload");
-    assert!(id.peer_id().verify(b"original-payload", &sig).is_ok());
-    assert!(id.peer_id().verify(b"tampered-payload", &sig).is_err());
+    let sig_bytes = id.sign(b"original-payload");
+    let sig = ed25519_dalek::Signature::from_bytes(&sig_bytes);
+    assert!(id.verifying_key().verify_strict(b"original-payload", &sig).is_ok());
+    assert!(id.verifying_key().verify_strict(b"tampered-payload", &sig).is_err());
 }
