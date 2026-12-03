@@ -196,3 +196,12 @@ fn test_truncated_length_prefix_returns_unexpected_eof() {
     let err = ghostmesh_net::wire::read_frame(&mut Cursor::new(&partial_len)).unwrap_err();
     assert!(matches!(err, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
 }
+
+#[test]
+fn test_truncated_frame_payload_returns_unexpected_eof() {
+    let mut buf = Vec::new();
+    write_frame(&mut buf, b"hello world").unwrap();
+    let truncated = &buf[..buf.len() - 3];
+    let err = ghostmesh_net::wire::read_frame(&mut Cursor::new(truncated)).unwrap_err();
+    assert!(matches!(err, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
+}
