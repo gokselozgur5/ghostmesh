@@ -61,3 +61,15 @@ impl TermSize {
         Self::fallback()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::TermSize;
+
+    #[test]
+    fn term_size_fallback_has_expected_dimensions() {
+        let size = TermSize::fallback();
+        assert_eq!(size.cols, 100);
+        assert_eq!(size.rows, 34);
+    }
+}
