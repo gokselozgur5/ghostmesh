@@ -1229,3 +1229,14 @@ fn test_cli_inspect_rejects_corrupt_missing_and_invalid_flags() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn test_cli_help_flag_exits_zero() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_help_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let out = run_cfg(&base, &["--help"]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("ghostmesh"));
+}
