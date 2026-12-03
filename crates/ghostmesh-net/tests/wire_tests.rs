@@ -183,7 +183,7 @@ fn test_typed_frame_rejects_empty_raw_unknown_kind_and_oversized() {
 }
 
 #[test]
-fn test_empty_raw_frame_roundtrip() {
+fn test_empty_raw_frame_roundtrip_edge() {
     let mut buf = Vec::new();
     write_frame(&mut buf, &[]).unwrap();
     let decoded = ghostmesh_net::wire::read_frame(&mut Cursor::new(&buf)).unwrap();
@@ -191,7 +191,7 @@ fn test_empty_raw_frame_roundtrip() {
 }
 
 #[test]
-fn test_truncated_length_prefix_returns_unexpected_eof() {
+fn test_truncated_length_prefix_partial_header() {
     let partial_len = [0u8, 0u8];
     let err = ghostmesh_net::wire::read_frame(&mut Cursor::new(&partial_len)).unwrap_err();
     assert!(matches!(err, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
@@ -204,4 +204,17 @@ fn test_truncated_frame_payload_returns_unexpected_eof() {
     let truncated = &buf[..buf.len() - 3];
     let err = ghostmesh_net::wire::read_frame(&mut Cursor::new(truncated)).unwrap_err();
     assert!(matches!(err, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
+}
+
+#[test]
+fn test_sequential_typed_frames_preserve_order() {
+    let mut buf = Vec::new();
+    ghostmesh_net::wire::write_typed_frame(&mut buf, MessageKind::Ping, b"a").unwrap();
+    ghostmesh_net::wire::write_typed_frame(&mut buf, MessageKind::Pong, b"bb").unwrap();
+
+    let mut cursor = Cursor::new(&buf);
+    let (k1, p1) = ghostmesh_net::wire::read_typed_frame(&mut cursor).unwrap();
+    let (k2, p2) = ghostmesh_net::wire::read_typed_frame(&mut cursor).unwrap();
+    assert_eq!((k1, p1), (MessageKind::Ping, b"a".to_vec()));
+    assert_eq!((k2, p2), (MessageKind::Pong, b"bb".to_vec()));
 }
