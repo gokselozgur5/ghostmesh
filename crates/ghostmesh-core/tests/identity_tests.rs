@@ -220,3 +220,9 @@ fn peer_id_rejects_invalid_hex_length() {
     assert!(PeerId::from_hex("abcd").is_err());
     assert!(PeerId::from_hex("").is_err());
 }
+
+#[test]
+fn peer_id_rejects_non_hex_characters() {
+    let invalid = "z".repeat(64);
+    assert!(PeerId::from_hex(&invalid).is_err());
+}
