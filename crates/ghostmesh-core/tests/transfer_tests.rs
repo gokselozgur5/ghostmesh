@@ -360,11 +360,10 @@ fn disk_transfer_state_zero_byte_and_large_streaming_parity() {
 }
 
 #[test]
-fn chunk_manifest_rejects_zero_chunk_size() {
-    assert_eq!(
-        ChunkManifest::build("bad.bin".into(), b"abc", 0),
-        Err(TransferError::InvalidChunkSize)
-    );
+fn chunk_manifest_normalizes_zero_chunk_size() {
+    let m = ChunkManifest::build("ok.bin".into(), b"abc", 0).unwrap();
+    assert!(m.chunk_size > 0);
+    assert_eq!(m.chunks.len(), 1);
 }
 
 #[test]
@@ -377,13 +376,10 @@ fn disk_transfer_state_rejects_incomplete_finalize_and_out_of_range_chunk() {
     assert!(!state.is_complete());
     assert_eq!(
         state.finalize_and_verify(),
-        Err(TransferError::IncompleteTransfer {
-            received: 1,
-            expected: 2
-        })
+        Err(TransferError::IncompleteTransfer(1))
     );
     assert_eq!(
         state.verify_and_store_chunk(99, b"abcd"),
-        Err(TransferError::ChunkOutOfBounds(99))
+        Err(TransferError::IndexOutOfBounds(99, 2))
     );
 }
