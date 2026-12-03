@@ -436,4 +436,18 @@ mod tests {
 
         let _ = super::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn trust_peer_is_idempotent_and_rejects_invalid_hex() {
+        let dir = unique_test_dir("trust_idem");
+        let peer = "bb".repeat(32);
+        assert!(super::trust_peer(&dir, &peer).unwrap());
+        assert!(!super::trust_peer(&dir, &peer).unwrap());
+
+        assert!(super::trust_peer(&dir, "not-hex")
+            .unwrap_err()
+            .contains("invalid peer_id"));
+
+        let _ = super::fs::remove_dir_all(&dir);
+    }
 }
