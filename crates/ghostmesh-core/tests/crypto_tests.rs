@@ -235,3 +235,17 @@ fn session_cipher_sequential_multi_message_roundtrip() {
         assert_eq!(rx.decrypt(nonce, &ct).unwrap(), msg);
     }
 }
+
+#[test]
+fn session_cipher_rejects_truncated_ciphertext() {
+    let key = SessionKey([5u8; 32]);
+    let mut tx = SessionCipher::new(key.clone());
+    let mut rx = SessionCipher::new(key);
+
+    let (nonce, ct) = tx.encrypt(b"hello").unwrap();
+    let truncated = &ct[..ct.len() - 1];
+    assert_eq!(
+        rx.decrypt(nonce, truncated).unwrap_err(),
+        CryptoError::DecryptionFailed
+    );
+}
