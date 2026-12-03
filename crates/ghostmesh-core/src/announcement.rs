@@ -158,4 +158,11 @@ mod tests {
             Err(AnnouncementError::Identity(IdentityError::InvalidLength))
         );
     }
+
+    #[test]
+    fn verify_within_window_accepts_exact_age_boundary() {
+        let id = PeerIdentity::from_seed(&[12u8; 32]);
+        let ann = PeerAnnouncement::new(&id, 10_000);
+        assert!(ann.verify_within_window(12_500, 2_500, 0).is_ok());
+    }
 }
