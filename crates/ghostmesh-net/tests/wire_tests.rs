@@ -181,3 +181,11 @@ fn test_typed_frame_rejects_empty_raw_unknown_kind_and_oversized() {
         .unwrap_err();
     assert!(matches!(err, WireError::FrameTooLarge(len, MAX_FRAME_BYTES) if len == MAX_FRAME_BYTES + 1));
 }
+
+#[test]
+fn test_empty_raw_frame_roundtrip() {
+    let mut buf = Vec::new();
+    write_frame(&mut buf, &[]).unwrap();
+    let decoded = ghostmesh_net::wire::read_frame(&mut Cursor::new(&buf)).unwrap();
+    assert!(decoded.is_empty());
+}
