@@ -227,3 +227,10 @@ fn test_write_and_read_frame_zero_length_payload() {
     let out = ghostmesh_net::wire::read_frame(&mut cursor).unwrap();
     assert!(out.is_empty());
 }
+
+#[test]
+fn test_read_frame_empty_stream_returns_unexpected_eof() {
+    let mut cursor = Cursor::new(Vec::<u8>::new());
+    let err = ghostmesh_net::wire::read_frame(&mut cursor).unwrap_err();
+    assert!(matches!(err, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
+}
