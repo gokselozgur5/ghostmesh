@@ -221,3 +221,17 @@ fn session_cipher_rejects_future_out_of_order_nonce() {
         CryptoError::ReplayOrOutOfOrder(1, 0)
     );
 }
+
+#[test]
+fn session_cipher_sequential_multi_message_roundtrip() {
+    let key = SessionKey([4u8; 32]);
+    let mut tx = SessionCipher::new(key.clone());
+    let mut rx = SessionCipher::new(key);
+
+    for i in 0..5u8 {
+        let msg = vec![i; (i as usize) + 1];
+        let (nonce, ct) = tx.encrypt(&msg).unwrap();
+        assert_eq!(nonce, u64::from(i));
+        assert_eq!(rx.decrypt(nonce, &ct).unwrap(), msg);
+    }
+}
