@@ -419,4 +419,21 @@ mod tests {
         let _ = super::fs::set_permissions(&store, super::fs::Permissions::from_mode(0o600));
         let _ = super::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn init_identity_is_idempotent_unless_forced() {
+        let dir = unique_test_dir("init_idem");
+        let (first, created) = super::init_identity(&dir, false).unwrap();
+        assert!(created);
+
+        let (second, created_again) = super::init_identity(&dir, false).unwrap();
+        assert!(!created_again);
+        assert_eq!(first, second);
+
+        let (forced, created_forced) = super::init_identity(&dir, true).unwrap();
+        assert!(created_forced);
+        assert_ne!(first, forced);
+
+        let _ = super::fs::remove_dir_all(&dir);
+    }
 }
