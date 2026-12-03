@@ -188,3 +188,12 @@ fn peer_identity_seed_determinism_and_domain_separation() {
         id_a1.peer_id()
     );
 }
+
+#[test]
+fn peer_id_hex_display_and_parse_roundtrip() {
+    let id = PeerIdentity::from_seed(&[9u8; 32]).peer_id();
+    let hex_str = id.to_string();
+    let parsed: PeerId = hex_str.parse().unwrap();
+    assert_eq!(parsed, id);
+    assert_eq!(hex_str.len(), 64);
+}
