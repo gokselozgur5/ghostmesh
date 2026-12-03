@@ -226,3 +226,12 @@ fn peer_id_rejects_non_hex_characters() {
     let invalid = "z".repeat(64);
     assert!(PeerId::from_hex(&invalid).is_err());
 }
+
+#[test]
+fn peer_identity_rejects_signature_under_wrong_key() {
+    let signer = PeerIdentity::from_seed(&[21u8; 32]);
+    let other = PeerIdentity::from_seed(&[22u8; 32]);
+    let sig_bytes = signer.sign(b"auth-token");
+    let sig = ed25519_dalek::Signature::from_bytes(&sig_bytes);
+    assert!(other.verifying_key().verify_strict(b"auth-token", &sig).is_err());
+}
