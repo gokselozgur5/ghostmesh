@@ -268,3 +268,17 @@ fn session_cipher_rejects_wrong_key() {
     let (nonce, ct) = tx.encrypt(b"secret").unwrap();
     assert_eq!(rx.decrypt(nonce, &ct).unwrap_err(), CryptoError::DecryptionFailed);
 }
+
+#[test]
+fn session_cipher_rejects_bitflipped_ciphertext() {
+    let key = SessionKey([9u8; 32]);
+    let mut tx = SessionCipher::new(key.clone());
+    let mut rx = SessionCipher::new(key);
+
+    let (nonce, mut ct) = tx.encrypt(b"tamper check").unwrap();
+    ct[0] ^= 0x01;
+    assert_eq!(
+        rx.decrypt(nonce, &ct).unwrap_err(),
+        CryptoError::DecryptionFailed
+    );
+}
