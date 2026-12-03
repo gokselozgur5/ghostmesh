@@ -358,3 +358,11 @@ fn disk_transfer_state_zero_byte_and_large_streaming_parity() {
     assert_eq!(state.finalize_and_verify().unwrap(), manifest.root_hash);
     assert_eq!(state.into_sink().into_inner(), payload);
 }
+
+#[test]
+fn chunk_manifest_rejects_zero_chunk_size() {
+    assert_eq!(
+        ChunkManifest::build("bad.bin".into(), b"abc", 0),
+        Err(TransferError::InvalidChunkSize)
+    );
+}
