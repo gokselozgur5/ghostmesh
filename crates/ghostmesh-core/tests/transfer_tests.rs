@@ -383,3 +383,11 @@ fn disk_transfer_state_rejects_incomplete_finalize_and_out_of_range_chunk() {
         Err(TransferError::IndexOutOfBounds(99, 2))
     );
 }
+
+#[test]
+fn chunk_manifest_rejects_zero_chunk_size() {
+    assert_eq!(
+        ChunkManifest::build("zero.bin".into(), b"data", 0),
+        Err(TransferError::InvalidChunkSize)
+    );
+}
