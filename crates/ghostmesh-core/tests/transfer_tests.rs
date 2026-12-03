@@ -418,3 +418,17 @@ fn disk_transfer_state_rejects_corrupted_chunk_hash() {
     );
     assert!(!state.is_complete());
 }
+
+#[test]
+fn disk_transfer_state_completes_out_of_order_chunks() {
+    let payload = b"abcdefgh";
+    let manifest = ChunkManifest::build("ooo.bin".into(), payload, 4).unwrap();
+    let mut state = DiskTransferState::new(manifest, Cursor::new(Vec::new())).unwrap();
+
+    state.verify_and_store_chunk(1, b"efgh").unwrap();
+    assert!(!state.is_complete());
+    state.verify_and_store_chunk(0, b"abcd").unwrap();
+
+    assert!(state.is_complete());
+    assert!(state.finalize_and_verify().is_ok());
+}
