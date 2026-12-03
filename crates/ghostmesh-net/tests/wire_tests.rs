@@ -218,3 +218,12 @@ fn test_sequential_typed_frames_preserve_order() {
     assert_eq!((k1, p1), (MessageKind::Ping, b"a".to_vec()));
     assert_eq!((k2, p2), (MessageKind::Pong, b"bb".to_vec()));
 }
+
+#[test]
+fn test_write_and_read_frame_zero_length_payload() {
+    let mut buf = Vec::new();
+    ghostmesh_net::wire::write_frame(&mut buf, b"").unwrap();
+    let mut cursor = Cursor::new(&buf);
+    let out = ghostmesh_net::wire::read_frame(&mut cursor).unwrap();
+    assert!(out.is_empty());
+}
