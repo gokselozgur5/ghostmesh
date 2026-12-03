@@ -1240,3 +1240,13 @@ fn test_cli_help_flag_exits_zero() {
     assert!(out.status.success());
     assert!(String::from_utf8_lossy(&out.stdout).contains("ghostmesh"));
 }
+
+#[test]
+fn test_cli_unknown_subcommand_exits_nonzero() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_unknown_cmd_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let out = run_cfg(&base, &["not-a-subcommand"]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(!out.status.success());
+}
