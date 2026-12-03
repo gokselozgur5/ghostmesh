@@ -145,4 +145,17 @@ mod tests {
             Err(AnnouncementError::FutureSkew { skew_ms: 501, max_skew_ms: 500 })
         );
     }
+
+    #[test]
+    fn verify_within_window_propagates_identity_error_and_handles_zero_window() {
+        let id = PeerIdentity::from_seed(&[9u8; 32]);
+        let mut ann = PeerAnnouncement::new(&id, 0);
+        assert!(ann.verify_within_window(0, 0, 0).is_ok());
+
+        ann.signature.clear();
+        assert_eq!(
+            ann.verify_within_window(0, 0, 0),
+            Err(AnnouncementError::Identity(IdentityError::InvalidLength))
+        );
+    }
 }
