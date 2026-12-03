@@ -1250,3 +1250,13 @@ fn test_cli_unknown_subcommand_exits_nonzero() {
     let _ = std::fs::remove_dir_all(&base);
     assert!(!out.status.success());
 }
+
+#[test]
+fn test_cli_trust_missing_peer_id_exits_nonzero() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_trust_missing_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let out = run_cfg(&base, &["trust"]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(!out.status.success());
+}
