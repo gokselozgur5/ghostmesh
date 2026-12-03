@@ -26,16 +26,27 @@ pub struct PeerAnnouncement {
 }
 
 impl PeerAnnouncement {
+    fn signing_payload(
+        peer_id: &PeerId,
+        verifying_key_bytes: &[u8; PUBLIC_KEY_LENGTH],
+        timestamp_ms: u64,
+    ) -> [u8; 72] {
+        let mut payload = [0u8; 72];
+        payload[..32].copy_from_slice(&peer_id.0);
+        payload[32..64].copy_from_slice(verifying_key_bytes);
+        payload[64..72].copy_from_slice(&timestamp_ms.to_be_bytes());
+        payload
+    }
+
     pub fn new(identity: &PeerIdentity, timestamp_ms: u64) -> Self {
-        let mut payload = Vec::with_capacity(72);
-        payload.extend_from_slice(&identity.peer_id().0);
-        payload.extend_from_slice(identity.verifying_key().as_bytes());
-        payload.extend_from_slice(&timestamp_ms.to_be_bytes());
+        let verifying_key_bytes = identity.verifying_key().to_bytes();
+        let peer_id = identity.peer_id();
+        let payload = Self::signing_payload(&peer_id, &verifying_key_bytes, timestamp_ms);
 
         let sig = identity.sign(&payload);
         Self {
-            peer_id: identity.peer_id(),
-            verifying_key_bytes: identity.verifying_key().to_bytes(),
+            peer_id,
+            verifying_key_bytes,
             timestamp_ms,
             signature: sig.to_vec(),
         }
@@ -48,10 +59,7 @@ impl PeerAnnouncement {
             return Err(IdentityError::SignatureVerificationFailed);
         }
 
-        let mut payload = Vec::with_capacity(72);
-        payload.extend_from_slice(&self.peer_id.0);
-        payload.extend_from_slice(&self.verifying_key_bytes);
-        payload.extend_from_slice(&self.timestamp_ms.to_be_bytes());
+        let payload = Self::signing_payload(&self.peer_id, &self.verifying_key_bytes, self.timestamp_ms);
 
         if self.signature.len() != SIGNATURE_LENGTH {
             return Err(IdentityError::InvalidLength);
