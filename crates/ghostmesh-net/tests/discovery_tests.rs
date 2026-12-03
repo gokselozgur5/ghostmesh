@@ -191,3 +191,44 @@ fn test_loopback_udp_beacon_skew_guard_feeds_discovery_cache() {
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].timestamp_ms, 20_000);
 }
+
+#[test]
+fn test_beacon_decode_rejects_tampered_port_signature_and_bad_length() {
+    let mut rng = rand_core::OsRng;
+    let id = PeerIdentity::generate(&mut rng);
+    let mut beacon = DiscoveryBeacon::new(&id, 7777, 12_345);
+
+    beacon.port_signature[0] ^= 0xff;
+    let tampered_bytes = beacon.encode().unwrap();
+    assert!(matches!(
+        DiscoveryBeacon::decode(&tampered_bytes),
+        Err(DiscoveryError::Identity(
+            ghostmesh_core::identity::IdentityError::SignatureVerificationFailed
+        ))
+    ));
+
+    beacon.port_signature.pop();
+    let short_sig_bytes = beacon.encode().unwrap();
+    assert!(matches!(
+        DiscoveryBeacon::decode(&short_sig_bytes),
+        Err(DiscoveryError::Identity(
+            ghostmesh_core::identity::IdentityError::InvalidLength
+        ))
+    ));
+}
+
+#[test]
+fn test_beacon_decode_rejects_announcement_timestamp_tampering() {
+    let mut rng = rand_core::OsRng;
+    let id = PeerIdentity::generate(&mut rng);
+    let mut beacon = DiscoveryBeacon::new(&id, 8888, 50_000);
+    beacon.announcement.timestamp_ms = 50_001;
+
+    let bytes = beacon.encode().unwrap();
+    assert!(matches!(
+        DiscoveryBeacon::decode(&bytes),
+        Err(DiscoveryError::Identity(
+            ghostmesh_core::identity::IdentityError::SignatureVerificationFailed
+        ))
+    ));
+}
