@@ -529,3 +529,26 @@ fn hlc_checked_merge_covers_all_physical_branches_and_overflow() {
     let sat = HlcTimestamp::new(u64::MAX, u16::MAX, p2);
     assert_eq!(local.checked_merge(&sat, 0, p1), Err(HlcError::Overflow));
 }
+
+#[test]
+fn pn_counter_merge_is_idempotent_and_commutative() {
+    let p1 = PeerId([1u8; 32]);
+    let p2 = PeerId([2u8; 32]);
+    let mut a = PnCounter::new();
+    a.increment(p1, 5);
+    a.decrement(p1, 2);
+
+    let mut b = PnCounter::new();
+    b.increment(p2, 10);
+    b.decrement(p2, 4);
+
+    let mut ab = a.clone();
+    ab.merge(b.clone());
+    let mut ba = b.clone();
+    ba.merge(a.clone());
+    assert_eq!(ab.value(), 9);
+    assert_eq!(ab.value(), ba.value());
+
+    ab.merge(b);
+    assert_eq!(ab.value(), 9);
+}
