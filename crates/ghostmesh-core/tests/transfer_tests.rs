@@ -366,3 +366,24 @@ fn chunk_manifest_rejects_zero_chunk_size() {
         Err(TransferError::InvalidChunkSize)
     );
 }
+
+#[test]
+fn disk_transfer_state_rejects_incomplete_finalize_and_out_of_range_chunk() {
+    let payload = b"abcdefgh";
+    let manifest = ChunkManifest::build("part.bin".into(), payload, 4).unwrap();
+    let mut state = DiskTransferState::new(manifest, Cursor::new(Vec::new())).unwrap();
+
+    state.verify_and_store_chunk(0, b"abcd").unwrap();
+    assert!(!state.is_complete());
+    assert_eq!(
+        state.finalize_and_verify(),
+        Err(TransferError::IncompleteTransfer {
+            received: 1,
+            expected: 2
+        })
+    );
+    assert_eq!(
+        state.verify_and_store_chunk(99, b"abcd"),
+        Err(TransferError::ChunkOutOfBounds(99))
+    );
+}
