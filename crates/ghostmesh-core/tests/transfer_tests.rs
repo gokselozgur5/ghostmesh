@@ -405,3 +405,16 @@ fn disk_transfer_state_duplicate_chunk_is_idempotent() {
     assert!(state.is_complete());
     assert!(state.finalize_and_verify().is_ok());
 }
+
+#[test]
+fn disk_transfer_state_rejects_corrupted_chunk_hash() {
+    let payload = b"abcdefgh";
+    let manifest = ChunkManifest::build("bad.bin".into(), payload, 4).unwrap();
+    let mut state = DiskTransferState::new(manifest, Cursor::new(Vec::new())).unwrap();
+
+    assert_eq!(
+        state.verify_and_store_chunk(0, b"XXXX"),
+        Err(TransferError::ChunkHashMismatch(0))
+    );
+    assert!(!state.is_complete());
+}
