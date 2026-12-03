@@ -251,3 +251,10 @@ fn test_typed_frame_single_byte_payload_roundtrip() {
     assert_eq!(kind, MessageKind::Ping);
     assert_eq!(payload, vec![0x42]);
 }
+
+#[test]
+fn test_read_frame_truncated_header_returns_unexpected_eof() {
+    let mut cursor = Cursor::new(vec![0x00, 0x01]);
+    let err = ghostmesh_net::wire::read_frame(&mut cursor).unwrap_err();
+    assert!(matches!(err, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
+}
