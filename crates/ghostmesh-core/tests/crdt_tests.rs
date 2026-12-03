@@ -494,3 +494,38 @@ fn hlc_ord_breaks_ties_by_logical_then_peer_id() {
     assert!(t_phys < t_peer_hi);
     assert!(t_log_hi > t_peer_hi);
 }
+
+#[test]
+fn hlc_checked_merge_covers_all_physical_branches_and_overflow() {
+    use ghostmesh_core::crdt::hlc::HlcError;
+
+    let p1 = PeerId([1u8; 32]);
+    let p2 = PeerId([2u8; 32]);
+
+    let local = HlcTimestamp::new(200, 4, p1);
+    let remote = HlcTimestamp::new(200, 7, p2);
+    assert_eq!(
+        local.checked_merge(&remote, 150, p1).expect("equal max phys"),
+        HlcTimestamp::new(200, 8, p1)
+    );
+
+    let ahead_local = HlcTimestamp::new(300, 5, p1);
+    assert_eq!(
+        ahead_local.checked_merge(&remote, 150, p1).expect("local max phys"),
+        HlcTimestamp::new(300, 6, p1)
+    );
+
+    let ahead_remote = HlcTimestamp::new(400, 9, p2);
+    assert_eq!(
+        local.checked_merge(&ahead_remote, 150, p1).expect("remote max phys"),
+        HlcTimestamp::new(400, 10, p1)
+    );
+
+    assert_eq!(
+        local.checked_merge(&remote, 500, p1).expect("wall clock ahead"),
+        HlcTimestamp::new(500, 0, p1)
+    );
+
+    let sat = HlcTimestamp::new(u64::MAX, u16::MAX, p2);
+    assert_eq!(local.checked_merge(&sat, 0, p1), Err(HlcError::Overflow));
+}
