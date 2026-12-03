@@ -278,3 +278,13 @@ fn test_typed_frame_empty_payload_roundtrip() {
     assert_eq!(kind, MessageKind::Pong);
     assert!(payload.is_empty());
 }
+
+#[test]
+fn test_multiple_sequential_frames_roundtrip() {
+    let mut buf = Vec::new();
+    ghostmesh_net::wire::write_frame(&mut buf, b"first").unwrap();
+    ghostmesh_net::wire::write_frame(&mut buf, b"second").unwrap();
+    let mut cursor = Cursor::new(&buf);
+    assert_eq!(ghostmesh_net::wire::read_frame(&mut cursor).unwrap(), b"first");
+    assert_eq!(ghostmesh_net::wire::read_frame(&mut cursor).unwrap(), b"second");
+}
