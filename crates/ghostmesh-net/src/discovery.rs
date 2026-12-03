@@ -32,14 +32,19 @@ pub struct DiscoveryBeacon {
 }
 
 impl DiscoveryBeacon {
+    fn port_signing_payload(announcement: &PeerAnnouncement, tcp_port: u16) -> [u8; 93] {
+        let mut payload = [0u8; 93];
+        payload[..32].copy_from_slice(&announcement.peer_id.0);
+        payload[32..64].copy_from_slice(&announcement.verifying_key_bytes);
+        payload[64..72].copy_from_slice(&announcement.timestamp_ms.to_be_bytes());
+        payload[72..74].copy_from_slice(&tcp_port.to_be_bytes());
+        payload[74..93].copy_from_slice(b"ghostmesh-beacon-v1");
+        payload
+    }
+
     pub fn new(identity: &PeerIdentity, tcp_port: u16, timestamp_ms: u64) -> Self {
         let announcement = PeerAnnouncement::new(identity, timestamp_ms);
-        let mut payload = Vec::with_capacity(80);
-        payload.extend_from_slice(&announcement.peer_id.0);
-        payload.extend_from_slice(&announcement.verifying_key_bytes);
-        payload.extend_from_slice(&announcement.timestamp_ms.to_be_bytes());
-        payload.extend_from_slice(&tcp_port.to_be_bytes());
-        payload.extend_from_slice(b"ghostmesh-beacon-v1");
+        let payload = Self::port_signing_payload(&announcement, tcp_port);
         let port_signature = identity.sign(&payload).to_vec();
 
         Self {
@@ -59,12 +64,7 @@ impl DiscoveryBeacon {
 
         let vk = ed25519_dalek::VerifyingKey::from_bytes(&beacon.announcement.verifying_key_bytes)
             .map_err(|_| IdentityError::InvalidLength)?;
-        let mut payload = Vec::with_capacity(80);
-        payload.extend_from_slice(&beacon.announcement.peer_id.0);
-        payload.extend_from_slice(&beacon.announcement.verifying_key_bytes);
-        payload.extend_from_slice(&beacon.announcement.timestamp_ms.to_be_bytes());
-        payload.extend_from_slice(&beacon.tcp_port.to_be_bytes());
-        payload.extend_from_slice(b"ghostmesh-beacon-v1");
+        let payload = Self::port_signing_payload(&beacon.announcement, beacon.tcp_port);
 
         let sig_arr: [u8; ed25519_dalek::SIGNATURE_LENGTH] = beacon
             .port_signature
