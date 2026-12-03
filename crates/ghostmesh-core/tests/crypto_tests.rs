@@ -173,3 +173,25 @@ fn rekey_domain_separation_across_salts_and_epochs() {
         CryptoError::DecryptionFailed
     );
 }
+
+#[test]
+fn empty_plaintext_roundtrip_and_tamper_rejection() {
+    let key = SessionKey([11u8; 32]);
+    let mut tx = SessionCipher::new(key.clone());
+    let mut rx = SessionCipher::new(key);
+
+    let (nonce, mut ct) = tx.encrypt(b"").unwrap();
+    assert_eq!(rx.decrypt(nonce, &ct).unwrap(), b"");
+    assert_eq!(
+        rx.decrypt(nonce, &ct).unwrap_err(),
+        CryptoError::ReplayOrOutOfOrder(0, 1)
+    );
+
+    let (n1, ct1) = tx.encrypt(b"payload").unwrap();
+    ct[0] ^= 0xFF;
+    assert_eq!(
+        rx.decrypt(n1, &ct).unwrap_err(),
+        CryptoError::DecryptionFailed
+    );
+    assert_eq!(rx.decrypt(n1, &ct1).unwrap(), b"payload");
+}
