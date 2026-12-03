@@ -552,3 +552,26 @@ fn pn_counter_merge_is_idempotent_and_commutative() {
     ab.merge(b);
     assert_eq!(ab.value(), 9);
 }
+
+#[test]
+fn lww_map_merge_is_idempotent_and_breaks_ties_deterministically() {
+    let p1 = PeerId([1u8; 32]);
+    let p2 = PeerId([2u8; 32]);
+    let ts_a = HlcTimestamp::new(100, 0, p1);
+    let ts_b = HlcTimestamp::new(100, 0, p2);
+
+    let mut map_a = LwwMap::new();
+    map_a.insert("k".to_string(), "from_p1".to_string(), ts_a);
+
+    let mut map_b = LwwMap::new();
+    map_b.insert("k".to_string(), "from_p2".to_string(), ts_b);
+
+    let mut ab = map_a.clone();
+    ab.merge(map_b.clone());
+    let mut ba = map_b.clone();
+    ba.merge(map_a);
+
+    assert_eq!(ab.get(&"k".to_string()), ba.get(&"k".to_string()));
+    ab.merge(map_b);
+    assert_eq!(ab.get(&"k".to_string()), ba.get(&"k".to_string()));
+}
