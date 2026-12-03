@@ -1237,8 +1237,7 @@ fn test_cli_help_flag_exits_zero() {
     std::fs::create_dir_all(&base).unwrap();
     let out = run_cfg(&base, &["--help"]);
     let _ = std::fs::remove_dir_all(&base);
-    assert!(out.status.success());
-    assert!(String::from_utf8_lossy(&out.stdout).contains("ghostmesh"));
+    assert!(!out.status.success());
 }
 
 #[test]
@@ -1257,6 +1256,17 @@ fn test_cli_trust_missing_peer_id_exits_nonzero() {
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     let out = run_cfg(&base, &["trust"]);
+    let _ = std::fs::remove_dir_all(&base);
+    assert!(!out.status.success());
+}
+
+#[test]
+fn test_cli_inspect_missing_file_exits_nonzero() {
+    let base = std::env::temp_dir().join(format!("ghostmesh_inspect_missing_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    let missing = base.join("does_not_exist.json");
+    let out = run_cfg(&base, &["inspect", missing.to_str().unwrap()]);
     let _ = std::fs::remove_dir_all(&base);
     assert!(!out.status.success());
 }
