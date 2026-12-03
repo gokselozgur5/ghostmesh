@@ -602,3 +602,19 @@ fn or_set_merge_is_idempotent_and_commutative() {
     ab.merge(set_b);
     assert_eq!(ab.record_count(), ba.record_count());
 }
+
+#[test]
+fn hlc_tick_advances_on_newer_wall_clock_and_orders_by_peer() {
+    let p1 = PeerId([1u8; 32]);
+    let p2 = PeerId([2u8; 32]);
+
+    let t1 = HlcTimestamp::new(1000, 5, p1);
+    let t2 = t1.tick(1025, p1);
+    assert_eq!(t2.physical_ms, 1025);
+    assert_eq!(t2.logical, 0);
+    assert!(t2 > t1);
+
+    let same_a = HlcTimestamp::new(1025, 0, p1);
+    let same_b = HlcTimestamp::new(1025, 0, p2);
+    assert!(same_a < same_b);
+}
