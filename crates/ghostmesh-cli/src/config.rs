@@ -450,4 +450,20 @@ mod tests {
 
         let _ = super::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn load_trusted_peers_rejects_missing_and_invalid_entries() {
+        let dir = unique_test_dir("load_trust_err");
+        assert!(super::load_trusted_peers(&dir)
+            .unwrap_err()
+            .contains("trust store not found"));
+
+        super::fs::create_dir_all(&dir).unwrap();
+        super::fs::write(dir.join("trusted_peers.json"), "[\"bad-peer\"]\n").unwrap();
+        assert!(super::load_trusted_peers(&dir)
+            .unwrap_err()
+            .contains("invalid peer_id in trust store"));
+
+        let _ = super::fs::remove_dir_all(&dir);
+    }
 }
