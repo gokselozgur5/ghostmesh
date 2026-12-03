@@ -724,45 +724,42 @@ fn or_set_empty_merge_and_compact_idempotence() {
 #[test]
 fn hlc_tick_advances_logical_when_wall_clock_stalls() {
     let p1 = PeerId([1u8; 32]);
-    let mut clock = Hlc::new(p1);
-    let t1 = clock.tick(1_000);
-    let t2 = clock.tick(1_000);
-    let t3 = clock.tick(900);
+    let t1 = HlcTimestamp::new(1_000, 0, p1);
+    let t2 = t1.tick(1_000, p1);
+    let t3 = t2.tick(900, p1);
 
-    assert_eq!(t1.wall_ms, 1_000);
-    assert_eq!(t2.wall_ms, 1_000);
-    assert_eq!(t2.logical, t1.logical + 1);
-    assert_eq!(t3.wall_ms, 1_000);
-    assert_eq!(t3.logical, t2.logical + 1);
+    assert_eq!(t2.physical_ms, 1_000);
+    assert_eq!(t2.logical, 1);
+    assert_eq!(t3.physical_ms, 1_000);
+    assert_eq!(t3.logical, 2);
 }
 
 #[test]
 fn hlc_receive_advances_past_remote_future_timestamp() {
     let p1 = PeerId([1u8; 32]);
     let p2 = PeerId([2u8; 32]);
-    let mut local = Hlc::new(p1);
-    let mut remote = Hlc::new(p2);
+    let local = HlcTimestamp::new(1_000, 0, p1);
+    let remote = HlcTimestamp::new(5_000, 3, p2);
 
-    let remote_ts = remote.tick(5_000);
-    let merged = local.receive(1_000, remote_ts);
+    let merged = local.merge(&remote, 1_000, p1);
 
-    assert_eq!(merged.wall_ms, 5_000);
-    assert!(merged.logical > remote_ts.logical);
+    assert_eq!(merged.physical_ms, 5_000);
+    assert!(merged.logical > remote.logical);
 }
 
 #[test]
 fn lww_map_merge_is_idempotent_for_identical_state() {
     let p1 = PeerId([1u8; 32]);
-    let mut map = LwwMap::new(p1);
-    map.insert("k1".to_string(), b"v1".to_vec(), 100);
-    map.insert("k2".to_string(), b"v2".to_vec(), 200);
+    let mut map = LwwMap::new();
+    map.set("k1".to_string(), b"v1".to_vec(), HlcTimestamp::new(100, 0, p1));
+    map.set("k2".to_string(), b"v2".to_vec(), HlcTimestamp::new(200, 0, p1));
 
     let snapshot = map.clone();
     map.merge(snapshot);
 
     assert_eq!(map.get(&"k1".to_string()), Some(&b"v1".to_vec()));
     assert_eq!(map.get(&"k2".to_string()), Some(&b"v2".to_vec()));
-    assert_eq!(map.len(), 2);
+    assert_eq!(map.entry_count(), 2);
 }
 
 #[test]
