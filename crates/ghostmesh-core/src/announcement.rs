@@ -165,4 +165,11 @@ mod tests {
         let ann = PeerAnnouncement::new(&id, 10_000);
         assert!(ann.verify_within_window(12_500, 2_500, 0).is_ok());
     }
+
+    #[test]
+    fn verify_within_window_accepts_exact_skew_boundary() {
+        let id = PeerIdentity::from_seed(&[13u8; 32]);
+        let ann = PeerAnnouncement::new(&id, 10_000);
+        assert!(ann.verify_within_window(9_250, 0, 750).is_ok());
+    }
 }
