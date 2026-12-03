@@ -72,4 +72,11 @@ mod tests {
         assert_eq!(size.cols, 100);
         assert_eq!(size.rows, 34);
     }
+
+    #[test]
+    fn term_size_current_returns_positive_dimensions() {
+        let size = TermSize::current();
+        assert!(size.cols > 0);
+        assert!(size.rows > 0);
+    }
 }
