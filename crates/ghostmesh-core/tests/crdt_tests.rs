@@ -750,3 +750,18 @@ fn hlc_receive_advances_past_remote_future_timestamp() {
     assert!(merged.logical > remote_ts.logical);
 }
 
+#[test]
+fn lww_map_merge_is_idempotent_for_identical_state() {
+    let p1 = PeerId([1u8; 32]);
+    let mut map = LwwMap::new(p1);
+    map.insert("k1".to_string(), b"v1".to_vec(), 100);
+    map.insert("k2".to_string(), b"v2".to_vec(), 200);
+
+    let snapshot = map.clone();
+    map.merge(snapshot);
+
+    assert_eq!(map.get(&"k1".to_string()), Some(&b"v1".to_vec()));
+    assert_eq!(map.get(&"k2".to_string()), Some(&b"v2".to_vec()));
+    assert_eq!(map.len(), 2);
+}
+
