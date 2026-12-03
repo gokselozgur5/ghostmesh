@@ -720,3 +720,19 @@ fn or_set_empty_merge_and_compact_idempotence() {
     assert_eq!(set.compact(), 0);
     assert_eq!(set.record_count(), 1);
 }
+
+#[test]
+fn hlc_tick_advances_logical_when_wall_clock_stalls() {
+    let p1 = PeerId([1u8; 32]);
+    let mut clock = Hlc::new(p1);
+    let t1 = clock.tick(1_000);
+    let t2 = clock.tick(1_000);
+    let t3 = clock.tick(900);
+
+    assert_eq!(t1.wall_ms, 1_000);
+    assert_eq!(t2.wall_ms, 1_000);
+    assert_eq!(t2.logical, t1.logical + 1);
+    assert_eq!(t3.wall_ms, 1_000);
+    assert_eq!(t3.logical, t2.logical + 1);
+}
+
