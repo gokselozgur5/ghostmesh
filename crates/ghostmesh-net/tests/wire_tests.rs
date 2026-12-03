@@ -189,3 +189,10 @@ fn test_empty_raw_frame_roundtrip() {
     let decoded = ghostmesh_net::wire::read_frame(&mut Cursor::new(&buf)).unwrap();
     assert!(decoded.is_empty());
 }
+
+#[test]
+fn test_truncated_length_prefix_returns_unexpected_eof() {
+    let partial_len = [0u8, 0u8];
+    let err = ghostmesh_net::wire::read_frame(&mut Cursor::new(&partial_len)).unwrap_err();
+    assert!(matches!(err, WireError::Io(e) if e.kind() == std::io::ErrorKind::UnexpectedEof));
+}
