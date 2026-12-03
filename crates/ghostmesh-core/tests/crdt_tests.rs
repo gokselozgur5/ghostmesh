@@ -677,3 +677,18 @@ fn lww_map_equal_physical_logical_breaks_tie_by_peer_id() {
     map_a.merge(map_b);
     assert_eq!(map_a.get(&"k"), Some(&"from_p2"));
 }
+
+#[test]
+fn lww_map_tombstone_resurrection_with_newer_hlc() {
+    let p1 = PeerId([1u8; 32]);
+    let mut map = LwwMap::new();
+
+    map.set("k", "v1", HlcTimestamp::new(1000, 0, p1));
+    map.delete("k", HlcTimestamp::new(2000, 0, p1));
+    assert_eq!(map.get(&"k"), None);
+
+    map.set("k", "v2", HlcTimestamp::new(3000, 0, p1));
+    assert_eq!(map.get(&"k"), Some(&"v2"));
+    assert_eq!(map.live_count(), 1);
+    assert_eq!(map.tombstone_count(), 0);
+}
