@@ -707,3 +707,16 @@ fn or_set_remove_then_readd_preserves_item() {
     assert!(set.contains(&"item".to_string()));
     assert_eq!(set.record_count(), 1);
 }
+
+#[test]
+fn or_set_empty_merge_and_compact_idempotence() {
+    let (p1, p2) = (PeerId([1u8; 32]), PeerId([2u8; 32]));
+    let mut set = OrSet::new(p1);
+    set.insert("alpha".to_string());
+    set.merge(OrSet::new(p2));
+
+    assert!(set.contains(&"alpha".to_string()));
+    assert_eq!(set.compact(), 0);
+    assert_eq!(set.compact(), 0);
+    assert_eq!(set.record_count(), 1);
+}
