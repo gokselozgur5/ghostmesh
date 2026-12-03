@@ -736,3 +736,17 @@ fn hlc_tick_advances_logical_when_wall_clock_stalls() {
     assert_eq!(t3.logical, t2.logical + 1);
 }
 
+#[test]
+fn hlc_receive_advances_past_remote_future_timestamp() {
+    let p1 = PeerId([1u8; 32]);
+    let p2 = PeerId([2u8; 32]);
+    let mut local = Hlc::new(p1);
+    let mut remote = Hlc::new(p2);
+
+    let remote_ts = remote.tick(5_000);
+    let merged = local.receive(1_000, remote_ts);
+
+    assert_eq!(merged.wall_ms, 5_000);
+    assert!(merged.logical > remote_ts.logical);
+}
+
