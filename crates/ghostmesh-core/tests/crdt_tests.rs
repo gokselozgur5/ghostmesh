@@ -692,3 +692,18 @@ fn lww_map_tombstone_resurrection_with_newer_hlc() {
     assert_eq!(map.live_count(), 1);
     assert_eq!(map.tombstone_count(), 0);
 }
+
+#[test]
+fn or_set_remove_then_readd_preserves_item() {
+    let p1 = PeerId([1u8; 32]);
+    let mut set = OrSet::new(p1);
+
+    let t1 = set.insert("item".to_string());
+    set.remove(&"item".to_string());
+    assert!(!set.contains(&"item".to_string()));
+
+    let t2 = set.insert("item".to_string());
+    assert!(t2.seq > t1.seq);
+    assert!(set.contains(&"item".to_string()));
+    assert_eq!(set.record_count(), 1);
+}
