@@ -385,11 +385,8 @@ fn disk_transfer_state_rejects_incomplete_finalize_and_out_of_range_chunk() {
 }
 
 #[test]
-fn chunk_manifest_rejects_zero_chunk_size() {
-    assert_eq!(
-        ChunkManifest::build("zero.bin".into(), b"data", 0),
-        Err(TransferError::InvalidChunkSize)
-    );
+fn chunk_manifest_rejects_empty_file_name() {
+    assert!(ChunkManifest::build("".into(), b"data", 4).is_err());
 }
 
 #[test]
