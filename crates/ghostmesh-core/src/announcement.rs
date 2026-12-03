@@ -100,3 +100,49 @@ impl PeerAnnouncement {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_accepts_valid_and_rejects_tampered_fields() {
+        let id = PeerIdentity::from_seed(&[7u8; 32]);
+        let ann = PeerAnnouncement::new(&id, 1_000);
+        assert!(ann.verify().is_ok());
+
+        let mut bad_peer = ann.clone();
+        bad_peer.peer_id.0[0] ^= 0xFF;
+        assert_eq!(bad_peer.verify(), Err(IdentityError::SignatureVerificationFailed));
+
+        let mut bad_ts = ann.clone();
+        bad_ts.timestamp_ms += 1;
+        assert_eq!(bad_ts.verify(), Err(IdentityError::SignatureVerificationFailed));
+
+        let mut bad_sig_len = ann.clone();
+        bad_sig_len.signature.pop();
+        assert_eq!(bad_sig_len.verify(), Err(IdentityError::InvalidLength));
+
+        let mut bad_sig = ann;
+        bad_sig.signature[0] ^= 0x01;
+        assert_eq!(bad_sig.verify(), Err(IdentityError::SignatureVerificationFailed));
+    }
+
+    #[test]
+    fn verify_within_window_enforces_age_and_skew_bounds() {
+        let id = PeerIdentity::from_seed(&[7u8; 32]);
+        let ann = PeerAnnouncement::new(&id, 5_000);
+
+        assert!(ann.verify_within_window(5_000, 1_000, 500).is_ok());
+        assert!(ann.verify_within_window(6_000, 1_000, 500).is_ok());
+        assert_eq!(
+            ann.verify_within_window(6_001, 1_000, 500),
+            Err(AnnouncementError::Expired { age_ms: 1_001, max_age_ms: 1_000 })
+        );
+        assert!(ann.verify_within_window(4_500, 1_000, 500).is_ok());
+        assert_eq!(
+            ann.verify_within_window(4_499, 1_000, 500),
+            Err(AnnouncementError::FutureSkew { skew_ms: 501, max_skew_ms: 500 })
+        );
+    }
+}
