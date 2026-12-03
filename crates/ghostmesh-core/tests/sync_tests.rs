@@ -297,3 +297,16 @@ fn sync_state_merge_is_commutative_on_file_hashes() {
     ba.merge(&s_a_orig, 3_000);
     assert_eq!(ab.file_hashes.get(&"doc.txt".to_string()), ba.file_hashes.get(&"doc.txt".to_string()));
 }
+
+#[test]
+fn sync_state_apply_manifests_updates_hash_on_overwrite() {
+    let p_a = PeerId([8u8; 32]);
+    let m1 = vec![ChunkManifest::build("note.txt".into(), b"first", 64).unwrap()];
+    let m2 = vec![ChunkManifest::build("note.txt".into(), b"second", 64).unwrap()];
+    let mut state = SyncState::from_manifests(p_a, &m1, 1_000);
+    let first_hash = state.file_hashes.get(&"note.txt".to_string()).cloned();
+
+    state.apply_manifests(&m2, 2_000);
+    let second_hash = state.file_hashes.get(&"note.txt".to_string()).cloned();
+    assert_ne!(first_hash, second_hash);
+}
