@@ -79,4 +79,12 @@ mod tests {
         assert!(size.cols > 0);
         assert!(size.rows > 0);
     }
+
+    #[test]
+    fn term_size_copy_preserves_fields() {
+        let a = TermSize::fallback();
+        let b = a;
+        assert_eq!(a.cols, b.cols);
+        assert_eq!(a.rows, b.rows);
+    }
 }
