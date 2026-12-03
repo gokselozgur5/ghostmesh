@@ -455,3 +455,42 @@ fn lww_map_compaction_merge_and_tombstone_dominance() {
         (3, 2, 1)
     );
 }
+
+#[test]
+fn hlc_checked_tick_advances_logical_rolls_physical_and_errors_on_overflow() {
+    use ghostmesh_core::crdt::hlc::HlcError;
+
+    let p1 = PeerId([1u8; 32]);
+    let p2 = PeerId([2u8; 32]);
+
+    let base = HlcTimestamp::new(100, 0, p1);
+    let advanced = base.checked_tick(150, p2).expect("physical advance");
+    assert_eq!(advanced, HlcTimestamp::new(150, 0, p2));
+
+    let same_phys = advanced.checked_tick(150, p2).expect("logical advance");
+    assert_eq!(same_phys, HlcTimestamp::new(150, 1, p2));
+
+    let rolled = HlcTimestamp::new(150, u16::MAX, p1)
+        .checked_tick(150, p2)
+        .expect("logical rollover");
+    assert_eq!(rolled, HlcTimestamp::new(151, 0, p2));
+
+    let saturated = HlcTimestamp::new(u64::MAX, u16::MAX, p1);
+    assert_eq!(saturated.checked_tick(u64::MAX, p2), Err(HlcError::Overflow));
+}
+
+#[test]
+fn hlc_ord_breaks_ties_by_logical_then_peer_id() {
+    let p1 = PeerId([1u8; 32]);
+    let p2 = PeerId([2u8; 32]);
+
+    let t_phys = HlcTimestamp::new(100, 5, p1);
+    let t_phys_hi = HlcTimestamp::new(101, 0, p1);
+    let t_log_hi = HlcTimestamp::new(100, 6, p1);
+    let t_peer_hi = HlcTimestamp::new(100, 5, p2);
+
+    assert!(t_phys < t_phys_hi);
+    assert!(t_phys < t_log_hi);
+    assert!(t_phys < t_peer_hi);
+    assert!(t_log_hi > t_peer_hi);
+}
