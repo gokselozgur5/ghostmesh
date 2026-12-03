@@ -172,4 +172,12 @@ mod tests {
         let ann = PeerAnnouncement::new(&id, 10_000);
         assert!(ann.verify_within_window(9_250, 0, 750).is_ok());
     }
+
+    #[test]
+    fn verify_rejects_tampered_timestamp() {
+        let id = PeerIdentity::from_seed(&[14u8; 32]);
+        let mut ann = PeerAnnouncement::new(&id, 10_000);
+        ann.timestamp_ms += 1;
+        assert_eq!(ann.verify(), Err(IdentityError::SignatureVerificationFailed));
+    }
 }
