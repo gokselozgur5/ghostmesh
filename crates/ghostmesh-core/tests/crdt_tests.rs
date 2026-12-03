@@ -534,22 +534,22 @@ fn hlc_checked_merge_covers_all_physical_branches_and_overflow() {
 fn pn_counter_merge_is_idempotent_and_commutative() {
     let p1 = PeerId([1u8; 32]);
     let p2 = PeerId([2u8; 32]);
-    let mut a = PnCounter::new();
+    let mut a = PNCounter::new();
     a.increment(p1, 5);
     a.decrement(p1, 2);
 
-    let mut b = PnCounter::new();
+    let mut b = PNCounter::new();
     b.increment(p2, 10);
     b.decrement(p2, 4);
 
     let mut ab = a.clone();
-    ab.merge(b.clone());
+    ab.merge(&b);
     let mut ba = b.clone();
-    ba.merge(a.clone());
+    ba.merge(&a);
     assert_eq!(ab.value(), 9);
     assert_eq!(ab.value(), ba.value());
 
-    ab.merge(b);
+    ab.merge(&b);
     assert_eq!(ab.value(), 9);
 }
 
@@ -561,10 +561,10 @@ fn lww_map_merge_is_idempotent_and_breaks_ties_deterministically() {
     let ts_b = HlcTimestamp::new(100, 0, p2);
 
     let mut map_a = LwwMap::new();
-    map_a.insert("k".to_string(), "from_p1".to_string(), ts_a);
+    map_a.set("k".to_string(), "from_p1".to_string(), ts_a);
 
     let mut map_b = LwwMap::new();
-    map_b.insert("k".to_string(), "from_p2".to_string(), ts_b);
+    map_b.set("k".to_string(), "from_p2".to_string(), ts_b);
 
     let mut ab = map_a.clone();
     ab.merge(map_b.clone());
