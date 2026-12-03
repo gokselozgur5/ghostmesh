@@ -282,3 +282,16 @@ fn session_cipher_rejects_bitflipped_ciphertext() {
         CryptoError::DecryptionFailed
     );
 }
+
+#[test]
+fn session_cipher_rejects_wrong_nonce() {
+    let key = SessionKey([11u8; 32]);
+    let mut tx = SessionCipher::new(key.clone());
+    let mut rx = SessionCipher::new(key);
+
+    let (nonce, ct) = tx.encrypt(b"nonce mismatch").unwrap();
+    assert_eq!(
+        rx.decrypt(nonce + 1, &ct).unwrap_err(),
+        CryptoError::ReplayOrOutOfOrder(1, 0)
+    );
+}
