@@ -260,5 +260,5 @@ fn sync_state_merge_is_idempotent_on_empty_and_identical_states() {
     let mut empty = SyncState::new(p_a);
     let empty_clone = empty.clone();
     empty.merge(&empty_clone, 500);
-    assert!(empty.active_files.is_empty());
+    assert_eq!(empty.active_files.record_count(), 0);
 }
