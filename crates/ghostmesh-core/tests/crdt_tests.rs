@@ -651,3 +651,16 @@ fn pncounter_multi_peer_merge_with_empty_counter() {
     target.merge(&counter);
     assert_eq!(target.value(), 7);
 }
+
+#[test]
+fn pncounter_default_matches_new_and_preserves_negative_state() {
+    let (p1, p2) = (PeerId([1u8; 32]), PeerId([2u8; 32]));
+    let mut counter = PNCounter::default();
+    assert_eq!(counter, PNCounter::new());
+    counter.increment(p1, 4);
+    counter.decrement(p2, 19);
+
+    let cloned = counter.clone();
+    assert_eq!(cloned, counter);
+    assert_eq!(cloned.value(), -15);
+}
