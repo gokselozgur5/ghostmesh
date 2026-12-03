@@ -575,3 +575,30 @@ fn lww_map_merge_is_idempotent_and_breaks_ties_deterministically() {
     ab.merge(map_b);
     assert_eq!(ab.get(&"k".to_string()), ba.get(&"k".to_string()));
 }
+
+#[test]
+fn or_set_merge_is_idempotent_and_commutative() {
+    let p1 = PeerId([1u8; 32]);
+    let p2 = PeerId([2u8; 32]);
+    let mut set_a = OrSet::new(p1);
+    set_a.insert("alpha".to_string());
+    set_a.insert("shared".to_string());
+
+    let mut set_b = OrSet::new(p2);
+    set_b.insert("beta".to_string());
+    set_b.merge(set_a.clone());
+    set_b.remove(&"shared".to_string());
+
+    let mut ab = set_a.clone();
+    ab.merge(set_b.clone());
+    let mut ba = set_b.clone();
+    ba.merge(set_a);
+
+    assert_eq!(ab.contains(&"alpha".to_string()), ba.contains(&"alpha".to_string()));
+    assert_eq!(ab.contains(&"beta".to_string()), ba.contains(&"beta".to_string()));
+    assert!(!ab.contains(&"shared".to_string()));
+    assert!(!ba.contains(&"shared".to_string()));
+
+    ab.merge(set_b);
+    assert_eq!(ab.record_count(), ba.record_count());
+}
