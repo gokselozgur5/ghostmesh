@@ -87,4 +87,11 @@ mod tests {
         assert_eq!(a.cols, b.cols);
         assert_eq!(a.rows, b.rows);
     }
+
+    #[test]
+    fn term_size_custom_fields_are_accessible() {
+        let size = TermSize { cols: 120, rows: 40 };
+        assert_eq!(size.cols, 120);
+        assert_eq!(size.rows, 40);
+    }
 }
